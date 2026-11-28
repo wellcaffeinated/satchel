@@ -577,6 +577,15 @@ Code's MCP connection, so the hooks never call the server. Instead:
 - `PostToolUse` after `git commit` asks the agent for a hash-only `checkpoint`, once per new
   commit, naming the repository the command committed in.
 - `SubagentStart` tells subagents Satchel is available.
+- `Stop` and `SessionEnd` start the session-log job, detached: `SessionEnd` at once, `Stop`
+  after `SATCHEL_SESSION_LOG_IDLE` (10 minutes) unless the transcript changed meanwhile. The
+  job trims the transcript after its last summarised line and runs `claude -p` with a small
+  model, restricted to ToolSearch and `log_session`, without saving its own session, and
+  with `SATCHEL_SESSION_LOG_JOB=1`, under which every Satchel hook does nothing. Its own
+  `--settings` hooks fill the session's facts (id, host, context, thread, paths, times) into
+  the call and record the result. The `claude -p` run is how a hook-started job reaches the
+  server through Claude Code's OAuth connection without holding a credential. Details,
+  settings and the cron sweep: `plugin/README.md`, "Session log".
 
 The hooks keep small state files per session and agent under `CLAUDE_PLUGIN_DATA`: which
 labels exist, which this agent has loaded, which edits it has already been asked about.

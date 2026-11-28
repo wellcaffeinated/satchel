@@ -1,6 +1,6 @@
 ---
 name: satchel
-description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_reference, read, forget, checkpoint). Use when the user mentions memory, remembering or forgetting something, preferences or corrections to keep, resuming work on a branch or any undertaking, people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
+description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_reference, read, forget, checkpoint, find_sessions). Use when the user mentions memory, remembering or forgetting something, preferences or corrections to keep, resuming work on a branch or any undertaking, an earlier session or conversation ("continue from last time"), people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
 ---
 
 # Using Satchel memory
@@ -107,6 +107,20 @@ Rules:
   recent ones.
 - A checkpoint is a claim about the past. Compare its commit with HEAD (`git log`) before
   relying on it. The session-start hook prints the HEAD commit.
+
+## Earlier sessions
+
+- When the user refers to an earlier session ("continue from the most recent session where
+  we worked on the front-end design"), call `find_sessions` first, before searching
+  transcripts: `query` with what it was about, `context` for this project. Results are
+  newest-and-most-relevant first, each with the session id, host, times, summary and
+  transcript path. The brief lists a context's latest three.
+- If the entry's host is this machine, read its transcript (JSONL, one entry per line; the
+  `type: "user"` and `type: "assistant"` entries are the conversation) for the detail. On
+  another machine, the summary is what there is; say so.
+- A session log entry is a summary written by a small model after the session went quiet: a
+  claim, like a checkpoint. Check details against the transcript or the repo.
+- `log_session` is for the plugin's background job; do not call it during normal work.
 
 ## Do not
 

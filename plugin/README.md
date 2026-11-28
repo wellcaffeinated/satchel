@@ -26,7 +26,9 @@ Connects Claude Code to a Satchel memory server so the agent uses it without bei
 - **SubagentStart hook**: tells each subagent Satchel is available and where it is working.
 - **PostToolUse hook** on `git commit`: asks the agent to record a hash-only checkpoint
   (`context`, `thread`, `commit`, no summary), once per new commit.
-- **SessionEnd hook**: a stub. The transcript pass is not built yet.
+- **Session log** (Stop and SessionEnd hooks): records what each session was for, so a later
+  session can find it with `find_sessions` before reading any transcript. See "Session log"
+  below.
 - **Skill** `satchel`: when to `recall`, `memorize`, `save_reference` and `checkpoint`.
 
 ## Why the hooks only prompt
@@ -39,13 +41,67 @@ agent makes the calls; the PreToolUse hook makes the arguments exact. See
 `docs/plugin-oauth.md` for the test results and the fully automatic options left for later.
 
 The hooks need `sh`, `git` and `jq`. Without `jq` the session-start, commit and subagent
-hooks still work; the argument filling, the label recording and the first-edit check do
-nothing, and the agent's own arguments are used. The hooks make no network calls and print
-nothing when `SATCHEL_URL` is unset.
+hooks still work; the argument filling, the label recording, the first-edit check and the
+session log do nothing, and the agent's own arguments are used. The hooks make no network
+calls and print nothing when `SATCHEL_URL` is unset. The session log reaches the server
+through a `claude -p` run, which uses Claude Code's connection.
 
 They keep small state files per session and agent under `CLAUDE_PLUGIN_DATA` (or a
 `satchel-plugin` directory in the temp directory): which labels have rules, which ones each
-agent has loaded, and which first edits it has already been asked about.
+agent has loaded, and which first edits it has already been asked about. The session log
+keeps its own (see "Session log").
+
+## Session log
+
+After a session goes quiet or ends, a background job summarises its transcript and records
+it with the `log_session` tool: purpose, main ideas, topics, files and PRs touched, plus the
+session id, machine, context, branch, transcript path and times.
+
+- **Stop hook**: after every turn it starts the job with a delay (`SATCHEL_SESSION_LOG_IDLE`,
+  600 seconds). When the delay ends the job quits if the transcript changed meanwhile, so
+  only the job after the last turn before a quiet spell runs.
+- **SessionEnd hook**: starts the job at once. Both hooks start it fully detached
+  (`setsid nohup`) and return immediately.
+- **The job** (`scripts/session-log-job.sh`) trims the part of the transcript after the last
+  summarised line to the user's prompts, the assistant's text and the names of the tools it
+  called (tool output and thinking are dropped), then runs `claude -p` with
+  `SATCHEL_SESSION_LOG_MODEL` (`claude-haiku-5-5`), a short system prompt and the previous
+  summary. That run can use only ToolSearch and `log_session` (`--permission-mode dontAsk`
+  denies everything else), saves no transcript of its own (`--no-session-persistence`) and
+  has `SATCHEL_SESSION_LOG_JOB=1` set, which makes every Satchel hook do nothing. Its own
+  hooks (`scripts/session-log-tool-hook.sh`, passed with `--settings`) fill the session's
+  facts into the call, so ids and paths are exact whatever the model writes, and record the
+  result. Only then does the job move its position forward.
+- Subagent transcripts are skipped, and so is a session whose trimmed transcript is shorter
+  than `SATCHEL_SESSION_LOG_MIN_CHARS` (1,500) until it grows.
+- It uses Claude Code's own login and MCP connection: no network calls from the hooks, and
+  no credential of its own. It needs `jq` and `claude` on the `PATH`.
+
+State lives under `$XDG_STATE_HOME/satchel-plugin/session-log/` (default
+`~/.local/state/...`), one directory per session: `position` (transcript lines summarised),
+`summary.json`, the last prompt and run output (`last-run.json` has the cost), and a shared
+`job.log`. Not under `CLAUDE_PLUGIN_DATA`, because the sweep runs outside Claude Code.
+
+**Sweep** (fallback for jobs that failed): `scripts/session-log-sweep.sh [--days 2] [--limit 20]
+[--dry-run]` logs every main transcript modified in the last days, quiet for
+`SATCHEL_SESSION_LOG_IDLE`, that has lines past its last summary. Run it from cron with the
+environment Claude Code has (at least `SATCHEL_URL` and `PATH`), e.g. hourly:
+
+```
+0 * * * * SATCHEL_URL=https://satchel.example.com sh ~/.claude/plugins/cache/<...>/scripts/session-log-sweep.sh
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SATCHEL_SESSION_LOG` | on | `off` turns the session log off |
+| `SATCHEL_SESSION_LOG_IDLE` | `600` | Seconds a session must be quiet before it is logged |
+| `SATCHEL_SESSION_LOG_MODEL` | `claude-haiku-5-5` | Model of the summary run |
+| `SATCHEL_SESSION_LOG_MIN_CHARS` | `1500` | A session shorter than this (trimmed) is not logged yet |
+| `SATCHEL_SESSION_LOG_MAX_CHARS` | `60000` | The trimmed text sent is cut to this, keeping its start and end |
+| `SATCHEL_SESSION_LOG_CLAUDE` | `claude` | The command run as `claude -p` (tests use a fake) |
+| `SATCHEL_SESSION_LOG_STATE` | see above | Where the job keeps its state |
+
+Set them like `SATCHEL_URL`, in the shell or under `env` in `~/.claude/settings.json`.
 
 ## Install
 
