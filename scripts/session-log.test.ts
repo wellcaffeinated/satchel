@@ -1,0 +1,456 @@
+// biome-ignore-all lint/style/useNamingConvention: hook JSON fields and env names are fixed by Claude Code
+// The plugin's session-log scripts (plugin/scripts/session-log-*.sh, session-end.sh), run as
+// Claude Code runs them, with a fake `claude` that plays the model: it runs the hooks the job
+// passes in --settings, as Claude Code would around a `log_session` call. Need sh, git and jq.
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+
+const SCRIPTS = fileURLToPath(new URL('../plugin/scripts/', import.meta.url))
+const FIXTURE = fileURLToPath(
+  new URL('../fixtures/transcripts/checkout-session.jsonl', import.meta.url),
+)
+const HAS_JQ = (() => {
+  try {
+    execFileSync('jq', ['--version'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+})()
+const HOST = hostname().split('.')[0]?.toLowerCase() ?? ''
+const SESSION = '0f1e2d3c-0000-4000-8000-000000000001'
+const POLL_MS = 50
+const WAIT_MS = 1000 * 10
+
+// Plays `claude -p`: saves its stdin and arguments, then calls the job's PreToolUse hook with
+// what a model would pass to log_session and the PostToolUse hook with the server's reply.
+const FAKE_CLAUDE = `#!/bin/sh
+dir=$FAKE_CLAUDE_DIR
+settings=""
+args="$*"
+while [ $# -gt 0 ]; do
+  case "$1" in --settings) settings=$2; shift ;; esac
+  shift
+done
+n=$(( $(cat "$dir/count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$dir/count"
+cat > "$dir/prompt-$n.txt"
+printf '%s\\n' "$args" > "$dir/args-$n.txt"
+printf '%s\\n' "\${SATCHEL_SESSION_LOG_JOB:-unset}" > "$dir/job-env-$n.txt"
+[ -n "\${FAKE_CLAUDE_SLEEP:-}" ] && sleep "$FAKE_CLAUDE_SLEEP"
+[ -n "\${FAKE_CLAUDE_FAIL:-}" ] && exit 1
+pre=$(printf '%s' "$settings" | jq -r '.hooks.PreToolUse[0].hooks[0].command')
+post=$(printf '%s' "$settings" | jq -r '.hooks.PostToolUse[0].hooks[0].command')
+call='{"tool_name":"mcp__satchel__log_session","tool_input":{"session_id":"made-up","host":"wrong","summary":"Summary number '"$n"'.","topics":["checkout"]}}'
+filled=$(printf '%s' "$call" | sh -c "$pre" | jq -c '.hookSpecificOutput.updatedInput')
+printf '%s\\n' "$filled" >> "$dir/calls.jsonl"
+printf '{"tool_input":%s,"tool_response":[{"type":"text","text":"Session log s_fakefake saved for session x."}]}' "$filled" | sh -c "$post"
+echo '{"total_cost_usd":0.001,"duration_ms":5}'
+`
+
+interface Sandbox {
+  root: string
+  repo: string
+  state: string
+  fake: string
+  claudeDir: string
+}
+
+function createRepo(root: string): string {
+  const repo = join(root, 'shop')
+  mkdirSync(repo, { recursive: true })
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  git('init', '-q', '-b', 'feat/checkout')
+  git('remote', 'add', 'origin', 'git@github.com:Example/Shop.git')
+  return repo
+}
+
+/** The fixture with its working directory pointed at the sandbox repository. */
+function writeTranscript(sandbox: Sandbox, path: string, source = FIXTURE): string {
+  mkdirSync(join(path, '..'), { recursive: true })
+  writeFileSync(path, readFileSync(source, 'utf8').replaceAll('/work/shop', sandbox.repo))
+  return path
+}
+
+function userLine(text: string, timestamp: string): string {
+  return `${JSON.stringify({
+    type: 'user',
+    sessionId: SESSION,
+    cwd: '/work/shop',
+    gitBranch: 'feat/checkout',
+    isSidechain: false,
+    timestamp,
+    message: { role: 'user', content: text },
+  })}\n`
+}
+
+describe.skipIf(!HAS_JQ)('session log scripts', () => {
+  const sandbox: Sandbox = { root: '', repo: '', state: '', fake: '', claudeDir: '' }
+  const running: ChildProcess[] = []
+  const transcriptPath = () => join(sandbox.root, 'projects', '-work-shop', `${SESSION}.jsonl`)
+  const sessionState = (name: string) => join(sandbox.state, SESSION, name)
+  const fakeFile = (name: string) => join(sandbox.fake, name)
+  const read = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '')
+  const calls = () =>
+    read(fakeFile('calls.jsonl'))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+
+  function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    return {
+      ...process.env,
+      SATCHEL_URL: 'http://satchel.test',
+      SATCHEL_SESSION_LOG_STATE: sandbox.state,
+      SATCHEL_SESSION_LOG_CLAUDE: join(sandbox.fake, 'claude'),
+      SATCHEL_SESSION_LOG_MIN_CHARS: '10',
+      SATCHEL_SESSION_LOG_GRACE: '0',
+      CLAUDE_CONFIG_DIR: sandbox.claudeDir,
+      CLAUDE_PLUGIN_DATA: join(sandbox.root, 'plugin-data'),
+      FAKE_CLAUDE_DIR: sandbox.fake,
+      SATCHEL_SESSION_LOG: '',
+      SATCHEL_SESSION_LOG_JOB: '',
+      ...extra,
+    }
+  }
+
+  function runScript(script: string, args: string[], extra: Record<string, string> = {}) {
+    return execFileSync('sh', [join(SCRIPTS, script), ...args], {
+      env: env(extra),
+      encoding: 'utf8',
+    })
+  }
+
+  function runHook(script: string, input: object, extra: Record<string, string> = {}) {
+    return execFileSync('sh', [join(SCRIPTS, script)], {
+      input: JSON.stringify({ session_id: SESSION, cwd: sandbox.repo, ...input }),
+      env: env(extra),
+      encoding: 'utf8',
+    })
+  }
+
+  function startJob(delaySeconds: number, extra: Record<string, string> = {}) {
+    const child = spawn(
+      'sh',
+      [join(SCRIPTS, 'session-log-job.sh'), transcriptPath(), `${delaySeconds}`],
+      {
+        env: env(extra),
+        stdio: 'ignore',
+      },
+    )
+    running.push(child)
+    return new Promise<number | null>((resolve) => child.on('exit', resolve))
+  }
+
+  async function waitFor(check: () => boolean): Promise<void> {
+    const deadline = Date.now() + WAIT_MS
+    while (!check() && Date.now() < deadline) await delay(POLL_MS)
+    expect(check()).toBe(true)
+  }
+
+  beforeEach(() => {
+    sandbox.root = mkdtempSync(join(tmpdir(), 'satchel-session-log-'))
+    sandbox.repo = createRepo(sandbox.root)
+    sandbox.state = join(sandbox.root, 'state')
+    sandbox.fake = join(sandbox.root, 'fake')
+    sandbox.claudeDir = join(sandbox.root, 'claude-config')
+    mkdirSync(sandbox.fake, { recursive: true })
+    writeFileSync(join(sandbox.fake, 'claude'), FAKE_CLAUDE, { mode: 0o755 })
+    writeTranscript(sandbox, transcriptPath())
+  })
+
+  afterEach(() => {
+    for (const child of running.splice(0)) child.kill()
+    rmSync(sandbox.root, { recursive: true, force: true })
+  })
+
+  describe('trimming a transcript', () => {
+    it('keeps prompts, replies and tool names, and drops output, thinking and meta entries', () => {
+      const trimmed = runScript('session-log-trim.sh', [FIXTURE])
+      expect(trimmed).toBe(
+        [
+          'USER: Redesign the checkout page so the order summary sits beside the payment form on wide screens.',
+          "ASSISTANT: I'll look at the current layout first.",
+          'TOOLS: Read: /work/shop/src/Checkout.svelte; Bash: Run the unit tests; Edit: /work/shop/src/Checkout.svelte',
+          'ASSISTANT: The order summary now sits in a second column above 960px. Tests pass.',
+          'USER: /review the checkout diff',
+          'ASSISTANT: Review done: no problems found.',
+          '',
+        ].join('\n'),
+      )
+      for (const hidden of ['must not appear', 'secret reasoning', '12 passed', 'internal note']) {
+        expect(trimmed).not.toContain(hidden)
+      }
+    })
+
+    it('reads only the lines asked for', () => {
+      const trimmed = runScript('session-log-trim.sh', [FIXTURE, '13', '3'])
+      expect(trimmed).toBe(
+        'ASSISTANT: The order summary now sits in a second column above 960px. Tests pass.\nUSER: /review the checkout diff\n',
+      )
+    })
+
+    it('keeps the start and the end of a long transcript, saying how much it left out', () => {
+      const trimmed = runScript('session-log-trim.sh', [FIXTURE], {
+        SATCHEL_SESSION_LOG_MAX_CHARS: '200',
+      })
+      expect(trimmed.startsWith('USER: Redesign')).toBe(true)
+      expect(trimmed).toMatch(/\[\.\.\. \d+ characters left out \.\.\.\]/)
+      expect(trimmed.trimEnd().endsWith('Review done: no problems found.')).toBe(true)
+      expect(trimmed.length).toBeLessThan(300)
+    })
+
+    it('names at most twelve tools in a row', () => {
+      const many = join(sandbox.root, 'many.jsonl')
+      const call = (index: number) =>
+        `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Grep', input: { pattern: `p${index}` } }] } })}\n`
+      writeFileSync(many, Array.from({ length: 15 }, (_, index) => call(index)).join(''))
+      expect(runScript('session-log-trim.sh', [many])).toMatch(/Grep: p11; and 3 more\n$/)
+    })
+  })
+
+  describe('the job', () => {
+    it('summarises the transcript once, with the facts filled in by its own hook', () => {
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toEqual([
+        {
+          session_id: SESSION,
+          host: HOST,
+          context: 'github.com/example/shop',
+          thread: 'feat/checkout',
+          cwd: sandbox.repo,
+          transcript_path: transcriptPath(),
+          started: '2026-11-20T10:00:00.500Z',
+          last_activity: '2026-11-20T10:06:30.000Z',
+          summary: 'Summary number 1.',
+          topics: ['checkout'],
+        },
+      ])
+      const prompt = read(fakeFile('prompt-1.txt'))
+      expect(prompt).toContain('Project: github.com/example/shop')
+      expect(prompt).toContain('Title Claude Code gave it: Checkout page redesign')
+      expect(prompt).toContain('USER: Redesign the checkout page')
+      expect(prompt).not.toContain('previous_summary')
+      // The partial last line is left for the next run.
+      expect(read(sessionState('position')).trim()).toBe('19')
+      expect(JSON.parse(read(sessionState('summary.json')))).toEqual({
+        summary: 'Summary number 1.',
+        topics: ['checkout'],
+        touched: null,
+      })
+    })
+
+    it('runs claude restricted to log_session, without saving its own session, flagged as the job', () => {
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      const args = read(fakeFile('args-1.txt'))
+      expect(args).toContain('-p --model claude-haiku-5-5 --no-session-persistence')
+      expect(args).toContain('--tools ToolSearch')
+      expect(args).toContain('--permission-mode dontAsk')
+      expect(args).toContain('mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session')
+      expect(read(fakeFile('job-env-1.txt')).trim()).toBe('1')
+    })
+
+    it('sends only what is new next time, with the summary written before', () => {
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      const fixture = readFileSync(transcriptPath(), 'utf8')
+      // Finish the partial line, then add a turn.
+      writeFileSync(transcriptPath(), `${fixture.slice(0, fixture.lastIndexOf('\n') + 1)}`)
+      appendFileSync(transcriptPath(), userLine('Now add a coupon field.', '2026-11-20T11:00:00Z'))
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      const prompt = read(fakeFile('prompt-2.txt'))
+      expect(prompt).toContain('<previous_summary>\nSummary number 1.\n</previous_summary>')
+      expect(prompt).toContain('USER: Now add a coupon field.')
+      expect(prompt).not.toContain('Redesign the checkout page')
+      expect(calls()[1]).toMatchObject({
+        started: '2026-11-20T10:00:00.500Z',
+        last_activity: '2026-11-20T11:00:00Z',
+      })
+      expect(read(sessionState('position')).trim()).toBe('20')
+
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(2)
+    })
+
+    it('keeps its place when the summary run fails, so the next run retries', () => {
+      expect(() =>
+        runScript('session-log-job.sh', [transcriptPath(), '0'], { FAKE_CLAUDE_FAIL: '1' }),
+      ).toThrow()
+      expect(existsSync(sessionState('position'))).toBe(false)
+      expect(read(join(sandbox.state, 'job.log'))).toMatch(/summary run failed/)
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(1)
+      expect(read(sessionState('position')).trim()).toBe('19')
+    })
+
+    it('waits while a session is too short to be worth logging', () => {
+      runScript('session-log-job.sh', [transcriptPath(), '0'], {
+        SATCHEL_SESSION_LOG_MIN_CHARS: '100000',
+      })
+      expect(read(fakeFile('count'))).toBe('')
+      expect(existsSync(sessionState('position'))).toBe(false)
+    })
+
+    it('skips subagent transcripts, by path and by content', () => {
+      const nested = join(
+        sandbox.root,
+        'projects',
+        '-work-shop',
+        SESSION,
+        'subagents',
+        'agent-1.jsonl',
+      )
+      writeTranscript(sandbox, nested)
+      runScript('session-log-job.sh', [nested, '0'])
+      const sidechain = join(sandbox.root, 'projects', '-work-shop', 'side.jsonl')
+      writeFileSync(
+        sidechain,
+        readFileSync(FIXTURE, 'utf8').replaceAll('"isSidechain": false', '"isSidechain": true'),
+      )
+      runScript('session-log-job.sh', [sidechain, '0'])
+      expect(read(fakeFile('count'))).toBe('')
+    })
+
+    it('a newer turn cancels the older waiting job; the newer one logs', async () => {
+      const older = startJob(2)
+      await delay(500)
+      appendFileSync(transcriptPath(), '\n')
+      appendFileSync(transcriptPath(), userLine('One more thing.', '2026-11-20T12:00:00Z'))
+      const newer = startJob(1)
+      await Promise.all([older, newer])
+      expect(calls()).toHaveLength(1)
+      expect(read(fakeFile('prompt-1.txt'))).toContain('USER: One more thing.')
+      expect(read(join(sandbox.state, 'job.log'))).toMatch(/transcript changed while waiting/)
+    })
+
+    it('runs one summary at a time per session; the second finds nothing new', async () => {
+      const first = startJob(0, { FAKE_CLAUDE_SLEEP: '1' })
+      await waitFor(() => existsSync(sessionState('lock')))
+      const second = startJob(0)
+      await Promise.all([first, second])
+      expect(calls()).toHaveLength(1)
+      expect(read(join(sandbox.state, 'job.log'))).toMatch(/nothing new/)
+    })
+  })
+
+  describe('the hooks', () => {
+    it('SessionEnd starts the job detached and returns at once', async () => {
+      const started = Date.now()
+      runHook(
+        'session-end.sh',
+        { transcript_path: transcriptPath(), reason: 'exit' },
+        {
+          FAKE_CLAUDE_SLEEP: '3',
+        },
+      )
+      expect(Date.now() - started).toBeLessThan(1000)
+      await waitFor(() => calls().length === 1)
+    })
+
+    it('Stop starts the job with the idle delay from SATCHEL_SESSION_LOG_IDLE', async () => {
+      const started = Date.now()
+      runHook(
+        'session-log-stop.sh',
+        { transcript_path: transcriptPath() },
+        {
+          SATCHEL_SESSION_LOG_IDLE: '1',
+        },
+      )
+      expect(Date.now() - started).toBeLessThan(1000)
+      await delay(500)
+      expect(calls()).toHaveLength(0)
+      await waitFor(() => calls().length === 1)
+    })
+
+    it('do nothing when switched off, unconfigured or for a subagent transcript', async () => {
+      const input = { transcript_path: transcriptPath() }
+      runHook('session-end.sh', input, { SATCHEL_SESSION_LOG: 'off' })
+      runHook('session-end.sh', input, { SATCHEL_URL: '' })
+      runHook('session-end.sh', input, { SATCHEL_SESSION_LOG_CLAUDE: '/nonexistent/claude' })
+      const nested = join(sandbox.root, 'projects', '-work-shop', SESSION, 'subagents', 'a.jsonl')
+      writeTranscript(sandbox, nested)
+      runHook('session-log-stop.sh', { transcript_path: nested }, { SATCHEL_SESSION_LOG_IDLE: '0' })
+      await delay(1000)
+      expect(read(fakeFile('count'))).toBe('')
+    })
+
+    it('every Satchel hook stays quiet inside the job, so its own run is never logged', async () => {
+      const job = { SATCHEL_SESSION_LOG_JOB: '1', SATCHEL_SESSION_LOG_IDLE: '0' }
+      const input = { transcript_path: transcriptPath() }
+      expect(runHook('session-end.sh', input, job)).toBe('')
+      expect(runHook('session-log-stop.sh', input, job)).toBe('')
+      expect(runHook('session-start.sh', {}, job)).toBe('')
+      expect(runHook('subagent-start.sh', {}, job)).toBe('')
+      expect(
+        runHook('fill-arguments.sh', { tool_name: 'mcp__satchel__brief', tool_input: {} }, job),
+      ).toBe('')
+      expect(
+        runHook(
+          'commit-checkpoint.sh',
+          { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+          job,
+        ),
+      ).toBe('')
+      expect(
+        runHook(
+          'edit-check.sh',
+          { tool_name: 'Edit', tool_input: { file_path: join(sandbox.repo, 'a.ts') } },
+          job,
+        ),
+      ).toBe('')
+      await delay(500)
+      expect(read(fakeFile('count'))).toBe('')
+      expect(existsSync(join(sandbox.root, 'plugin-data'))).toBe(false)
+    })
+  })
+
+  describe('the sweep', () => {
+    const projectDir = () => join(sandbox.claudeDir, 'projects', '-work-shop')
+    const ageMinutes = (path: string, minutes: number) => {
+      const then = new Date(Date.now() - 1000 * 60 * minutes)
+      utimesSync(path, then, then)
+    }
+
+    it('logs quiet transcripts that changed since their last summary, newest first', () => {
+      const done = writeTranscript(sandbox, join(projectDir(), 'aaaa-done.jsonl'))
+      const pending = writeTranscript(sandbox, join(projectDir(), 'bbbb-pending.jsonl'))
+      const active = writeTranscript(sandbox, join(projectDir(), 'cccc-active.jsonl'))
+      const subagent = writeTranscript(
+        sandbox,
+        join(projectDir(), 'bbbb-pending', 'subagents', 'x.jsonl'),
+      )
+      mkdirSync(join(sandbox.state, 'aaaa-done'), { recursive: true })
+      writeFileSync(join(sandbox.state, 'aaaa-done', 'position'), '19\n')
+      for (const path of [done, pending, subagent]) ageMinutes(path, 30)
+      ageMinutes(active, 1)
+
+      const dryRun = runScript('session-log-sweep.sh', ['--dry-run'], {
+        SATCHEL_SESSION_LOG_IDLE: `${60 * 10}`,
+      })
+      expect(dryRun).toBe(`would log ${pending}\n`)
+      expect(read(fakeFile('count'))).toBe('')
+
+      runScript('session-log-sweep.sh', [], { SATCHEL_SESSION_LOG_IDLE: `${60 * 10}` })
+      expect(calls().map((call) => call.session_id)).toEqual(['bbbb-pending'])
+      expect(runScript('session-log-sweep.sh', ['--dry-run'])).toBe('')
+    })
+
+    it('refuses to run when the session log is off, and on unknown arguments', () => {
+      expect(() => runScript('session-log-sweep.sh', [], { SATCHEL_SESSION_LOG: 'off' })).toThrow()
+      expect(() => runScript('session-log-sweep.sh', ['--bogus'])).toThrow()
+    })
+  })
+})

@@ -1,8 +1,19 @@
 #!/bin/sh
-# SessionEnd hook: STUB. Does nothing.
-#
-# The transcript pass (reading unprocessed Claude Code transcripts and submitting
-# candidate memories) is not built yet; see "Not built yet" in docs/design.md.
-# This file only reserves the hook slot. Do not add behaviour here until that
-# feature is designed.
+# SessionEnd hook: starts the session-log job for this session at once, fully detached, and
+# exits (SessionEnd hooks get about 1.5 seconds). No network: the job summarises the
+# transcript with `claude -p`, which calls `log_session` over Claude Code's MCP connection.
+
+dir_of_this_script=$(dirname "$0")
+# shellcheck source=lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$dir_of_this_script/lib.sh" || exit 0
+# shellcheck source=session-log-lib.sh
+. "$dir_of_this_script/session-log-lib.sh" || exit 0
+
+satchel_session_log_enabled || exit 0
+input=$(cat 2>/dev/null) || exit 0
+transcript=$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)
+[ -n "$transcript" ] && [ -f "$transcript" ] || exit 0
+satchel_is_subagent_transcript "$transcript" && exit 0
+satchel_session_log_launch "$transcript" 0
 exit 0

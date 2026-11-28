@@ -18,6 +18,7 @@ dir_of_this_script=$(dirname "$0")
 # shellcheck source=lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
+satchel_in_session_log_job && exit 0
 
 # The directory of the last `git commit` in a shell command, following `cd <dir>` and
 # `git -C <dir>` from the starting directory. Prints nothing when the command has no commit.

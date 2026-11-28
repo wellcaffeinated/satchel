@@ -1,5 +1,5 @@
 {
-  "description": "Satchel: ask for the brief at session start with the work's file types and tags, fill context/thread/host/labels into brief, recall and checkpoint calls, record which labels have rules, ask an agent to load rules before its first edit of a file type, tell subagents Satchel is there, ask for a hash-only checkpoint after git commit, session-end stub",
+  "description": "Satchel: ask for the brief at session start with the work's file types and tags, fill context/thread/host/labels into brief, recall and checkpoint calls, record which labels have rules, ask an agent to load rules before its first edit of a file type, tell subagents Satchel is there, ask for a hash-only checkpoint after git commit, and log each session's purpose after it goes quiet or ends",
   "hooks": {
     "SessionStart": [
       {
@@ -75,6 +75,17 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/session-end.sh\"",
             "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/session-log-stop.sh\"",
+            "timeout": 5
           }
         ]
       }

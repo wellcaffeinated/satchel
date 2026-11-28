@@ -17,6 +17,7 @@ dir_of_this_script=$(dirname "$0")
 # shellcheck source=lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
+satchel_in_session_log_job && exit 0
 
 command -v jq >/dev/null 2>&1 || exit 0
 input=$(cat 2>/dev/null) || exit 0

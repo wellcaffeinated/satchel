@@ -4,9 +4,15 @@
 # the model what to call (and fill-arguments.sh fills in the git-derived arguments).
 # Hooks that read or write JSON beyond one field need jq and do nothing without it.
 
-# Hooks stay silent unless the plugin is configured.
+# The session-log job's own `claude -p` run sets SATCHEL_SESSION_LOG_JOB=1, so no Satchel hook
+# acts inside it and the summary run is never itself logged (see session-log-job.sh).
+satchel_in_session_log_job() {
+  [ "${SATCHEL_SESSION_LOG_JOB:-}" = 1 ]
+}
+
+# Hooks stay silent unless the plugin is configured, and inside the session-log job.
 satchel_enabled() {
-  [ -n "${SATCHEL_URL:-}" ]
+  [ -n "${SATCHEL_URL:-}" ] && ! satchel_in_session_log_job
 }
 
 # A top-level string field of the hook's stdin JSON, read with a minimal sed. Prints nothing
