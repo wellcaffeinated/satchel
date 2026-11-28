@@ -375,7 +375,9 @@ export const logSessionShape = {
     .array(z.string().min(1).max(SESSION_TOUCHED_MAX_CHARS))
     .max(SESSION_LIST_MAX_COUNT)
     .optional()
-    .describe('The main things worked on: files, PRs, issues, e.g. ["src/app.ts", "PR #12"]'),
+    .describe(
+      'The PRs, issues and commits worked on, not files, e.g. ["PR #12", "issue #40", "6df560e"]',
+    ),
 }
 
 export const findSessionsShape = {

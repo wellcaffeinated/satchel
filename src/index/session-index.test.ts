@@ -97,11 +97,11 @@ describe('session index', () => {
         lastActivity: '2026-11-20T00:00:00Z',
       }),
     )
-    add(index, session('s_touched2', { touched: ['src/Login.svelte'] }))
+    add(index, session('s_touched2', { touched: ['PR #31', '4f2a9c1'] }))
     add(index, session('s_nomatch2', { lastActivity: '2026-11-25T00:00:00Z' }))
     const found = index.findSessions({ query: 'front-end design', limit: 10 }).map((e) => e.id)
     expect(found).toEqual(['s_strongol', 's_weaknew2'])
-    expect(index.findSessions({ query: 'login svelte', limit: 10 }).map((e) => e.id)).toEqual([
+    expect(index.findSessions({ query: '4f2a9c1', limit: 10 }).map((e) => e.id)).toEqual([
       's_touched2',
     ])
     expect(index.findSessions({ query: '*** ""', limit: 10 })).toEqual([])

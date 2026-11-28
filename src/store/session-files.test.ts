@@ -13,7 +13,7 @@ const FULL: SessionLog = {
   started: '2026-11-27T14:02:00Z',
   lastActivity: '2026-11-27T16:40:00Z',
   topics: ['front-end design', 'svelte'],
-  touched: ['src/App.svelte', 'PR #12'],
+  touched: ['PR #12', '4f2a9c1'],
   created: '2026-11-27T14:12:00Z',
   updated: '2026-11-27T16:50:00Z',
   source: 'claude-code',

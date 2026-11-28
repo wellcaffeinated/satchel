@@ -102,7 +102,7 @@ export interface SessionLog {
   started?: string // ISO 8601 UTC
   lastActivity?: string
   topics?: string[] // short keywords; absent when empty
-  touched?: string[] // files, PRs, issues; absent when empty
+  touched?: string[] // PRs, issues, commits; absent when empty
   created: string
   updated: string
   source: string

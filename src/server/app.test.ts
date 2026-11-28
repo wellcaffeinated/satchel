@@ -305,7 +305,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
       name: 'log_session',
       arguments: {
         session_id: sessionId,
-        touched: ['src/Header.svelte'],
+        touched: ['PR #31'],
         summary: 'Designed the front-end layout and the header.',
       },
     })
@@ -322,7 +322,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
       `- session ${sessionId} [github.com/me/sessions @ feat/ui | host agent |`,
     )
     expect(found).toContain('  Designed the front-end layout and the header.')
-    expect(found).toContain('  touched: src/Header.svelte')
+    expect(found).toContain('  touched: PR #31')
     expect(found).toContain(`  transcript: /home/me/.claude/projects/x/${sessionId}.jsonl`)
 
     const brief = textOf(

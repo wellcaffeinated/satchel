@@ -222,7 +222,7 @@ transcript_path: /home/me/.claude/projects/-workspace-app/0b6c3f2e-....jsonl
 started: 2026-11-27T14:02:00Z
 last_activity: 2026-11-27T16:40:00Z
 topics: [front-end design, svelte]      # search keywords, at most 20
-touched: [src/App.svelte, PR #12]       # files, PRs, issues, at most 20
+touched: [PR #12, 4f2a9c1]             # PRs, issues, commits, not files; at most 20
 created: 2026-11-27T14:12:00Z
 updated: 2026-11-27T16:50:00Z
 source: claude-code
