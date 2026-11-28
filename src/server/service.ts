@@ -3,6 +3,7 @@
 import {
   ABOUT_PATTERN,
   BRIEF_LOADED_MAX_CHARS,
+  BRIEF_RECENT_SESSIONS_MAX,
   CONTEXT_MAX_CHARS,
   CORE_MAX_CHARS,
   DEFAULT_THREAD,
@@ -11,6 +12,7 @@ import {
   RECALL_DEFAULT_LIMIT,
   RECALL_PAGE_MAX_CHARS,
   RECENT_CHECKPOINTS_MAX,
+  SESSIONS_DEFAULT_LIMIT,
   TAG_PATTERN,
   THREAD_MAX_CHARS,
 } from '../config.ts'
@@ -22,6 +24,7 @@ import {
   fitCore,
   type LoadedAbout,
   type LoadedForWork,
+  pageFooter,
   recallFooter,
   renderReferenceLine,
   renderReferenceList,
@@ -31,7 +34,9 @@ import { createReviewer } from './review.ts'
 import type {
   BriefArgs,
   CheckpointArgs,
+  FindSessionsArgs,
   ForgetArgs,
+  LogSessionArgs,
   MemorizeArgs,
   ReadArgs,
   RecallArgs,
@@ -41,6 +46,8 @@ import type {
 import { flattenLine } from './text.ts'
 
 const FORGOTTEN_SHOWN_CHARS = 100
+// find_sessions pages through at most this many matches.
+const SESSION_CANDIDATES_MAX = 100
 
 export interface SatchelService {
   brief(args: BriefArgs, client: string): Promise<string>
@@ -51,6 +58,8 @@ export interface SatchelService {
   forget(args: ForgetArgs, client: string): Promise<string>
   checkpoint(args: CheckpointArgs, client: string): Promise<string>
   review(args: ReviewArgs): Promise<string>
+  logSession(args: LogSessionArgs, client: string): Promise<string>
+  findSessions(args: FindSessionsArgs): Promise<string>
 }
 
 type ScopedArgs = Pick<MemorizeArgs, 'scope' | 'context' | 'host'>
@@ -146,6 +155,10 @@ function describeForgotten(gone: Forgotten): string {
       gone.kind === 'checkpoint'
         ? `checkpoint for ${threadLabel(gone.checkpoint.context, gone.checkpoint.thread)}`
         : '',
+    session: () =>
+      gone.kind === 'session'
+        ? `session log entry for ${flattenLine(gone.session.sessionId, FORGOTTEN_SHOWN_CHARS)}`
+        : '',
   }
   return describers[gone.kind]()
 }
@@ -222,18 +235,31 @@ export function createSatchelService(options: {
 
   async function brief(args: BriefArgs, client: string): Promise<string> {
     const { context, thread } = args
-    const [core, topics, hosts, labels, loaded, about, checkpoints, recent, contextMemoryCount] =
-      await Promise.all([
-        coreFor(args, client),
-        store.topics(),
-        store.hosts(),
-        store.labels(),
-        loadedForWork(args, client),
-        loadedAbout(args, client),
-        context === undefined ? [] : store.checkpoints(context, thread),
-        context === undefined ? store.recentCheckpoints(RECENT_CHECKPOINTS_MAX) : [],
-        context === undefined ? 0 : store.contextMemoryCount(context),
-      ])
+    const [
+      core,
+      topics,
+      hosts,
+      labels,
+      loaded,
+      about,
+      checkpoints,
+      recent,
+      contextMemoryCount,
+      sessions,
+    ] = await Promise.all([
+      coreFor(args, client),
+      store.topics(),
+      store.hosts(),
+      store.labels(),
+      loadedForWork(args, client),
+      loadedAbout(args, client),
+      context === undefined ? [] : store.checkpoints(context, thread),
+      context === undefined ? store.recentCheckpoints(RECENT_CHECKPOINTS_MAX) : [],
+      context === undefined ? 0 : store.contextMemoryCount(context),
+      context === undefined
+        ? []
+        : store.findSessions({ context, limit: BRIEF_RECENT_SESSIONS_MAX }),
+    ])
     return render.renderBrief({
       core,
       topics,
@@ -247,6 +273,7 @@ export function createSatchelService(options: {
       checkpoints,
       recent,
       contextMemoryCount,
+      sessions,
     })
   }
 
@@ -397,8 +424,49 @@ export function createSatchelService(options: {
     return `Checkpoint ${saved.id} ${verb} for ${threadLabel(saved.context, saved.thread)}${at}${kept}.`
   }
 
+  async function logSession(args: LogSessionArgs, client: string): Promise<string> {
+    const { session, created } = await store.logSession({
+      sessionId: args.session_id,
+      host: args.host,
+      context: args.context,
+      thread: args.thread,
+      cwd: args.cwd,
+      transcriptPath: args.transcript_path,
+      started: args.started,
+      lastActivity: args.last_activity,
+      summary: args.summary,
+      topics: args.topics,
+      touched: args.touched,
+      source: client,
+    })
+    const verb = created ? 'saved' : 'updated'
+    return `Session log ${session.id} ${verb} for session ${flattenLine(session.sessionId, 100)} (${threadLabel(session.context, session.thread ?? '-')}, host ${flattenLine(session.host, 100)}).`
+  }
+
+  async function findSessions(args: FindSessionsArgs): Promise<string> {
+    const sessions = await store.findSessions({
+      query: args.query,
+      context: args.context,
+      host: args.host,
+      thread: args.thread,
+      limit: SESSION_CANDIDATES_MAX,
+    })
+    if (sessions.length === 0) return 'No matching sessions in the session log.'
+    const page = pageOf({
+      items: sessions,
+      offset: args.offset ?? 0,
+      limit: args.limit ?? SESSIONS_DEFAULT_LIMIT,
+      maxChars: RECALL_PAGE_MAX_CHARS,
+      size: (session) => render.renderSession(session).length + 1,
+    })
+    const shown = page.items.map(render.renderSession)
+    return [...shown, ...pageFooter(page, 'find_sessions')].join('\n')
+  }
+
   return {
     brief,
+    logSession,
+    findSessions,
     recall,
     memorize,
     saveReference,

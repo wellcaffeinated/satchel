@@ -34,6 +34,9 @@ against; when code and this file disagree, fix one of them in the same change.
 4. **References**: verbatim material an agent consults or copies (a `biome.json`, a
    template, a checklist), with a title and a one-line description. Never loaded
    automatically: `recall` lists them by title, `read` returns the content.
+5. **Session log**: one entry per client session (a Claude Code conversation): what it was
+   for, its main ideas, where it ran and where its transcript is. The first place an agent
+   looks when the user refers to an earlier session (see "Session log").
 
 A **context** is anything work happens in: a repository (named by its project id, the
 `origin` remote reduced to `host/owner/repo`, else the directory name) or an undertaking
@@ -105,6 +108,7 @@ $SATCHEL_DATA/
     memories/<topic>/<slug>-<id>.md
     references/<topic>/<slug>-<id>.md
     checkpoints/<context-slug>/<thread-slug>.md
+    sessions/<context-slug>/<session-id>.md
   index.sqlite                rebuildable search index, plus the recall log
 ```
 
@@ -204,6 +208,33 @@ name. `thread` is the branch there, and `main` by default elsewhere.
 The body (summary) may be empty: after each commit the plugin asks the agent for a
 hash-only checkpoint, which keeps any existing summary. At most 3,000 characters.
 
+### Session log file
+
+```markdown
+---
+id: s_3kx7q2ma
+session_id: 0b6c3f2e-1111-4222-8333-944455556666   # the client's own session id
+host: agent                 # where the transcript is
+context: github.com/example/app
+thread: feat/ui             # optional, as are the fields below
+cwd: /workspace/app
+transcript_path: /home/me/.claude/projects/-workspace-app/0b6c3f2e-....jsonl
+started: 2026-11-27T14:02:00Z
+last_activity: 2026-11-27T16:40:00Z
+topics: [front-end design, svelte]      # search keywords, at most 20
+touched: [src/App.svelte, PR #12]       # files, PRs, issues, at most 20
+created: 2026-11-27T14:12:00Z
+updated: 2026-11-27T16:50:00Z
+source: claude-code
+---
+Redesigned the landing page; settled on a two-column layout. Next: the signup form.
+```
+
+One file per `session_id`, which the index keeps unique. The path comes from the context and
+session id when the entry is created and stays put if a later update changes the context.
+The body (summary) is required, at most `SESSION_SUMMARY_MAX_CHARS` (3,000). A session log
+entry is a claim about the past, like a checkpoint: the transcript is the record.
+
 ## Module layout and ownership
 
 ```
@@ -257,6 +288,7 @@ Rules text (final wording belongs in `src/server/`, keep it short):
 - Call `checkpoint` when stopping work on a thread (a branch, or any undertaking that
   spans conversations). A recalled checkpoint is a claim about the past: compare its
   commit with the repo before relying on it.
+- When the user refers to an earlier session, call `find_sessions` first.
 - When a memory you read is wrong or out of date, fix it with `memorize` and `replaces`
   (or `forget` it), and tell the user what you changed.
 - Say "you told me" only of memories marked stated.
@@ -273,9 +305,11 @@ All tools return text content written for a model to read (compact, no JSON dump
 | `memorize` | `text`, `topic`, `kind?` (default `fact`), `origin?` (default `inferred`), `date?`, `expires?`, `about?`, `scope?` (default `global`), `context?`, `host?`, `filetypes?`, `tags?`, `core?`, `topic_trigger?`, `replaces?` | Saves and returns the id (the result names the kind and origin saved, defaults included), plus up to 3 similar existing memories so the caller can merge (not on an update that leaves `text` alone, which cannot create a duplicate). Unknown `topic` without `topic_trigger` is an error that lists existing topics. `replaces: <id>` updates that memory in place: every field left out keeps its stored value, so `text` and `topic` become optional (see "Updating in place"). |
 | `save_reference` | `title`, `description`, `content`, `format?` (default `markdown`), `topic`, `scope?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `expires?`, `topic_trigger?`, `replaces?` | Saves verbatim material and returns its id. `replaces` updates in place the same way, so `title`, `description` and `content` become optional. |
 | `read` | `id` | The full content of a reference (`r_...`), or of a memory (`m_...`). |
-| `forget` | `id` | Deletes a memory, reference or checkpoint, and says what it was. |
+| `forget` | `id` | Deletes a memory, reference, checkpoint or session log entry (`s_...`), and says what it was. |
 | `review` | `section?` (`core`, `duplicates` or `unused`), `offset?` | Read-only upkeep report (see "Review"). Without `section`, an overview of all three with the first few entries of each; with it, that section in full, paged like `recall`. |
 | `checkpoint` | `context`, `thread?` (default `main`), `commit?`, `summary?`, `done?` | Upserts the checkpoint; the reply says when it replaced an existing one, since the default `thread` makes that easy to do by accident. `done: true` deletes it (thread merged, finished or abandoned). |
+| `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `touched?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out keeps its stored value, `[]` clears a list and `""` a text field. Meant for the plugin's background job (see "Session log"). |
+| `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, touched, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches. |
 
 Topic names are lowercase kebab-case, at most 32 characters.
 
@@ -318,6 +352,10 @@ Details:
   stored values stay UTC.
 - `topic_trigger` on an existing topic is ignored.
 - Checkpoints are shown by `brief`, not `recall`.
+- `brief` with `context` also lists the context's latest `BRIEF_RECENT_SESSIONS_MAX` (3)
+  session log entries, one line each (`- <session id> (host, thread, day): summary`), after
+  the checkpoints, and nothing when there are none. Session log entries never appear in
+  `recall`.
 - Limits: context and thread 200 characters, host 100; commit one token of at most
   64; checkpoint summary 3,000.
 - The writer's name is the client's `clientInfo.name`. 2026-07-28 clients send it in every
@@ -412,6 +450,22 @@ Rules are meant to arrive when the work starts, not when the agent thinks to ask
 `index.sqlite` index tables can be dropped and rebuilt from `repo/` at any time. The
 recall log is the exception: it is usage data, kept in the same file but never dropped by
 a rebuild.
+
+### Session log
+
+The session log answers "continue from the last session where we worked on the front-end
+design": find the session, then read its transcript if it is on this machine. It is kept
+apart from memories: entries are not facts to load, and `recall` never returns them.
+
+- Search: FTS5 (`porter unicode61`) over the summary, topics, touched and thread, with
+  topics weighted highest. There are no embeddings: like references, entries are found by
+  their chosen words. The candidates are ranked twice, by bm25 and by last activity, and
+  fused by reciprocal rank, so relevance and recency count equally: the newest strong
+  match comes first, and a weak recent mention does not bury a strong older one.
+- Without `query`, entries are listed newest activity first (`last_activity`, else
+  `updated`). `context`, `host` and `thread` filter exactly.
+- Writes come from the Claude Code plugin's session-log job (see "Plugin and OAuth"), which
+  summarises a transcript with a small model and calls `log_session`; any client may call it.
 
 ### Recall log
 
@@ -612,8 +666,10 @@ Not built. Listed so that nothing built now closes the door on them.
   frontmatter, rendered as one line after the memory, so a reader can follow a thread
   without a graph. `supersedes` would let `memorize` keep the old memory as history
   instead of overwriting it.
-- Transcript pass: a background job, started by the plugin's session-start hook, that
-  reads unprocessed Claude Code transcripts and submits candidate memories. The same
-  credential problem as the consolidation job.
+- Transcript pass for memories: the session-log job (see "Session log") already reads each
+  transcript after a session goes quiet; a later pass could also propose candidate memories
+  from it.
+- Session log retention: entries are kept forever today. A sweep could drop entries whose
+  transcripts are long gone, or old ones past some count per context.
 - Import of existing Claude Code memory files and the nuggets repo, and of a notebook
   style guide into labelled memories and references, with `origin: imported`.

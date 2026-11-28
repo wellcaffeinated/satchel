@@ -20,6 +20,15 @@ import {
   REFERENCE_MAX_CHARS,
   REFERENCE_TITLE_MAX_CHARS,
   REQUEST_LABELS_MAX_COUNT,
+  SESSION_ID_MAX_CHARS,
+  SESSION_ID_PATTERN,
+  SESSION_LIST_MAX_COUNT,
+  SESSION_PATH_MAX_CHARS,
+  SESSION_SUMMARY_MAX_CHARS,
+  SESSION_TOPIC_MAX_CHARS,
+  SESSION_TOUCHED_MAX_CHARS,
+  SESSIONS_DEFAULT_LIMIT,
+  SESSIONS_MAX_LIMIT,
   TAG_PATTERN,
   THREAD_MAX_CHARS,
   TOPIC_NAME_MAX_CHARS,
@@ -27,7 +36,7 @@ import {
   TRIGGER_MAX_CHARS,
 } from '../config.ts'
 
-const MEMORY_ID_PATTERN = /^[mcr]_[a-z0-9]{8}$/
+const MEMORY_ID_PATTERN = /^[mcrs]_[a-z0-9]{8}$/
 const MEMORY_OR_REFERENCE_ID_PATTERN = /^[mr]_[a-z0-9]{8}$/
 const COMMIT_PATTERN = /^\S+$/
 const QUERY_MAX_CHARS = 500
@@ -245,7 +254,9 @@ export const memorizeShape = {
 }
 
 export const forgetShape = {
-  id: z.string().regex(MEMORY_ID_PATTERN, 'id looks like m_xxxxxxxx, r_xxxxxxxx or c_xxxxxxxx'),
+  id: z
+    .string()
+    .regex(MEMORY_ID_PATTERN, 'id looks like m_xxxxxxxx, r_xxxxxxxx, c_xxxxxxxx or s_xxxxxxxx'),
 }
 
 export const readShape = {
@@ -321,6 +332,77 @@ export const checkpointShape = {
     .describe('true deletes the checkpoint (thread merged, finished or abandoned)'),
 }
 
+const sessionId = z
+  .string()
+  .min(1)
+  .max(SESSION_ID_MAX_CHARS)
+  .regex(SESSION_ID_PATTERN, 'session_id is the client session id, e.g. a UUID')
+const sessionPath = z.string().min(1).max(SESSION_PATH_MAX_CHARS)
+const sessionTime = z.string().min(1).max(TIME_MAX_CHARS)
+
+export const logSessionShape = {
+  // biome-ignore lint/style/useNamingConvention: tool argument name fixed by docs/design.md
+  session_id: sessionId.describe("The client's id for the session (Claude Code: the session UUID)"),
+  host: thisHost
+    .optional()
+    .describe('The machine the session ran on, where its transcript is. Required for a new entry'),
+  context: context
+    .optional()
+    .describe(
+      'What the session worked on: the project id (host/owner/repo) or an undertaking, as `brief` took it. Required for a new entry',
+    ),
+  thread: thread.optional(),
+  cwd: sessionPath.optional().describe('The working directory the session started in'),
+  // biome-ignore lint/style/useNamingConvention: tool argument name fixed by docs/design.md
+  transcript_path: sessionPath.optional().describe('Where the full transcript is, on `host`'),
+  started: sessionTime.optional().describe('When the session started, ISO 8601'),
+  // biome-ignore lint/style/useNamingConvention: tool argument name fixed by docs/design.md
+  last_activity: sessionTime.optional().describe('When the session was last active, ISO 8601'),
+  summary: z
+    .string()
+    .min(1)
+    .max(SESSION_SUMMARY_MAX_CHARS)
+    .optional()
+    .describe(
+      'What the session was for and its main ideas, decisions and outcome, in a few sentences that make sense without the transcript. Replaces the stored summary, so include what still matters from it. Required for a new entry',
+    ),
+  topics: z
+    .array(z.string().min(1).max(SESSION_TOPIC_MAX_CHARS))
+    .max(SESSION_LIST_MAX_COUNT)
+    .optional()
+    .describe('Short keywords someone might search for later, e.g. ["front-end design", "oauth"]'),
+  touched: z
+    .array(z.string().min(1).max(SESSION_TOUCHED_MAX_CHARS))
+    .max(SESSION_LIST_MAX_COUNT)
+    .optional()
+    .describe('The main things worked on: files, PRs, issues, e.g. ["src/app.ts", "PR #12"]'),
+}
+
+export const findSessionsShape = {
+  query: z
+    .string()
+    .min(1)
+    .max(QUERY_MAX_CHARS)
+    .optional()
+    .describe('What the session was about, e.g. "front-end design"'),
+  context: context.optional().describe('Only sessions of this context'),
+  host: thisHost.optional().describe('Only sessions that ran on this machine'),
+  thread: thread.optional().describe('Only sessions on this thread (branch)'),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(SESSIONS_MAX_LIMIT)
+    .optional()
+    .describe(`Max sessions per page; default ${SESSIONS_DEFAULT_LIMIT}`),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('Where the page starts; use the value a previous page ended with'),
+}
+
 export const reviewShape = {
   section: z
     .enum(['core', 'duplicates', 'unused'])
@@ -344,6 +426,8 @@ export const readSchema = z.object(readShape)
 export const saveReferenceSchema = z.object(saveReferenceShape)
 export const checkpointSchema = z.object(checkpointShape)
 export const reviewSchema = z.object(reviewShape)
+export const logSessionSchema = z.object(logSessionShape)
+export const findSessionsSchema = z.object(findSessionsShape)
 
 export type BriefArgs = z.infer<typeof briefSchema>
 export type RecallArgs = z.infer<typeof recallSchema>
@@ -353,3 +437,5 @@ export type ReadArgs = z.infer<typeof readSchema>
 export type SaveReferenceArgs = z.infer<typeof saveReferenceSchema>
 export type CheckpointArgs = z.infer<typeof checkpointSchema>
 export type ReviewArgs = z.infer<typeof reviewSchema>
+export type LogSessionArgs = z.infer<typeof logSessionSchema>
+export type FindSessionsArgs = z.infer<typeof findSessionsSchema>

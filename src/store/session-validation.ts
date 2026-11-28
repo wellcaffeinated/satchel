@@ -1,0 +1,141 @@
+// Checks a `log_session` call and merges it into the stored entry. See docs/design.md.
+import {
+  CONTEXT_MAX_CHARS,
+  HOST_MAX_CHARS,
+  SESSION_ID_MAX_CHARS,
+  SESSION_ID_PATTERN,
+  SESSION_LIST_MAX_COUNT,
+  SESSION_PATH_MAX_CHARS,
+  SESSION_SUMMARY_MAX_CHARS,
+  SESSION_TOPIC_MAX_CHARS,
+  SESSION_TOUCHED_MAX_CHARS,
+  THREAD_MAX_CHARS,
+} from '../config.ts'
+import { type LogSessionInput, SatchelError, type SessionLog } from '../types.ts'
+import { normaliseTime } from './time.ts'
+
+export type ValidSessionFields = Omit<SessionLog, 'id' | 'created' | 'updated' | 'source'>
+
+type SessionPatch = Omit<LogSessionInput, 'source'>
+
+const WHITESPACE = /\s+/g
+
+function tooLong(name: string, length: number, maxChars: number): SatchelError {
+  return new SatchelError('too_long', `${name} is ${length} characters; the limit is ${maxChars}.`)
+}
+
+function requireLine(value: string | undefined, name: string, maxChars: number): string {
+  const line = value?.replace(WHITESPACE, ' ').trim() ?? ''
+  if (line === '') throw new SatchelError('invalid', `log_session needs \`${name}\`.`)
+  if (line.length > maxChars) throw tooLong(name, line.length, maxChars)
+  return line
+}
+
+/** Undefined when absent or cleared with an empty string. */
+function optionalLine(value: string | undefined, name: string, maxChars: number) {
+  const line = value?.replace(WHITESPACE, ' ').trim() ?? ''
+  if (line === '') return undefined
+  if (line.length > maxChars) throw tooLong(name, line.length, maxChars)
+  return line
+}
+
+function optionalTime(value: string | undefined, name: string): string | undefined {
+  if (value === undefined || value.trim() === '') return undefined
+  const time = normaliseTime(value)
+  if (time === undefined) {
+    throw new SatchelError('invalid', `${name} "${value.slice(0, 40)}" is not an ISO 8601 time.`)
+  }
+  return time
+}
+
+function requireSessionId(value: string): string {
+  const id = value.trim()
+  if (id.length > SESSION_ID_MAX_CHARS) throw tooLong('session_id', id.length, SESSION_ID_MAX_CHARS)
+  if (!SESSION_ID_PATTERN.test(id)) {
+    throw new SatchelError(
+      'invalid',
+      'session_id is the client\'s session id: letters, digits, ".", "_" and "-".',
+    )
+  }
+  return id
+}
+
+function requireSummary(value: string | undefined): string {
+  const summary = value?.replace(/\r\n/g, '\n').trim() ?? ''
+  if (summary === '') throw new SatchelError('invalid', 'log_session needs `summary`.')
+  if (summary.length > SESSION_SUMMARY_MAX_CHARS) {
+    throw tooLong('summary', summary.length, SESSION_SUMMARY_MAX_CHARS)
+  }
+  return summary
+}
+
+/** Trimmed, de-duplicated, without empties; undefined when nothing is left. */
+function shortList(values: string[] | undefined, name: string, maxChars: number) {
+  if (values === undefined) return undefined
+  const items = [...new Set(values.map((value) => value.replace(WHITESPACE, ' ').trim()))].filter(
+    (value) => value !== '',
+  )
+  if (items.length > SESSION_LIST_MAX_COUNT) {
+    throw new SatchelError('invalid', `At most ${SESSION_LIST_MAX_COUNT} ${name}.`)
+  }
+  const long = items.find((item) => item.length > maxChars)
+  if (long !== undefined) throw tooLong(`One of ${name}`, long.length, maxChars)
+  return items.length === 0 ? undefined : items
+}
+
+function sessionAsPatch(session: SessionLog): SessionPatch {
+  return {
+    sessionId: session.sessionId,
+    host: session.host,
+    context: session.context,
+    thread: session.thread,
+    cwd: session.cwd,
+    transcriptPath: session.transcriptPath,
+    started: session.started,
+    lastActivity: session.lastActivity,
+    summary: session.summary,
+    topics: session.topics,
+    touched: session.touched,
+  }
+}
+
+function given(input: SessionPatch): Partial<SessionPatch> {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined))
+}
+
+function defined<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => entry !== undefined),
+  ) as Partial<T>
+}
+
+/**
+ * The fields the entry ends up with. With `existing`, the input is a patch: what it leaves
+ * out keeps the stored value, and the merged entry is checked as a whole.
+ */
+export function validateLogSession(
+  input: LogSessionInput,
+  existing?: SessionLog,
+): ValidSessionFields {
+  const { source: _source, ...patch } = input
+  const merged: SessionPatch = existing ? { ...sessionAsPatch(existing), ...given(patch) } : patch
+  return {
+    sessionId: requireSessionId(merged.sessionId),
+    host: requireLine(merged.host, 'host', HOST_MAX_CHARS),
+    context: requireLine(merged.context, 'context', CONTEXT_MAX_CHARS),
+    ...defined({
+      thread: optionalLine(merged.thread, 'thread', THREAD_MAX_CHARS),
+      cwd: optionalLine(merged.cwd, 'cwd', SESSION_PATH_MAX_CHARS),
+      transcriptPath: optionalLine(
+        merged.transcriptPath,
+        'transcript_path',
+        SESSION_PATH_MAX_CHARS,
+      ),
+      started: optionalTime(merged.started, 'started'),
+      lastActivity: optionalTime(merged.lastActivity, 'last_activity'),
+      topics: shortList(merged.topics, 'topics', SESSION_TOPIC_MAX_CHARS),
+      touched: shortList(merged.touched, 'touched', SESSION_TOUCHED_MAX_CHARS),
+    }),
+    summary: requireSummary(merged.summary),
+  }
+}

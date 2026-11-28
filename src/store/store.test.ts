@@ -698,6 +698,91 @@ describe('store', () => {
     })
   })
 
+  describe('session log', () => {
+    const first = {
+      sessionId: '0b6c3f2e-aaaa',
+      host: 'agent',
+      context: 'github.com/o/r',
+      thread: 'feat/ui',
+      transcriptPath: '/home/me/.claude/projects/x/0b6c3f2e-aaaa.jsonl',
+      started: '2026-11-12T17:00:00Z',
+      lastActivity: '2026-11-12T17:30:00Z',
+      summary: 'Sketched the front-end design.',
+      topics: ['front-end design'],
+      source: 'session-log',
+    }
+
+    it('creates one file per session, commits it, and patches it on the next call', async () => {
+      const store = await open({ now: createTickingClock() })
+      const created = await store.logSession(first)
+      expect(created.created).toBe(true)
+      expect(created.session.id).toMatch(/^s_[a-z2-7]{8}$/)
+      const files = readdirSync(join(repoDir(), 'sessions'), { recursive: true }).map(String)
+      expect(files.filter((file) => file.endsWith('.md'))).toHaveLength(1)
+      expect(git(repoDir(), 'log', '-1', '--format=%s').trim()).toBe(
+        `session: ${created.session.id} in github.com/o/r (via session-log)`,
+      )
+
+      const updated = await store.logSession({
+        sessionId: first.sessionId,
+        lastActivity: '2026-11-12T18:30:00Z',
+        summary: 'Sketched the front-end design, then built the header.',
+        touched: ['src/Header.svelte'],
+        source: 'session-log',
+      })
+      expect(updated.created).toBe(false)
+      expect(updated.session).toMatchObject({
+        id: created.session.id,
+        host: 'agent',
+        thread: 'feat/ui',
+        started: '2026-11-12T17:00:00Z',
+        lastActivity: '2026-11-12T18:30:00Z',
+        topics: ['front-end design'],
+        touched: ['src/Header.svelte'],
+        created: created.session.created,
+      })
+      expect(updated.session.updated > created.session.updated).toBe(true)
+      expect(await store.findSessions({ query: 'header', limit: 5 })).toEqual([updated.session])
+      expect(git(repoDir(), 'log', '-1', '--format=%s').trim()).toMatch(/^update: s_/)
+    })
+
+    it('keeps the file where it was when the context changes', async () => {
+      const store = await open()
+      const { session } = await store.logSession(first)
+      const before = readdirSync(join(repoDir(), 'sessions'), { recursive: true }).map(String)
+      await store.logSession({ sessionId: first.sessionId, context: 'elsewhere', source: 'c' })
+      const after = readdirSync(join(repoDir(), 'sessions'), { recursive: true }).map(String)
+      expect(after).toEqual(before)
+      expect(await store.findSessions({ context: 'elsewhere', limit: 5 })).toMatchObject([
+        { id: session.id },
+      ])
+    })
+
+    it('refuses a new entry without its required fields, writing nothing', async () => {
+      const store = await open()
+      await expect(
+        store.logSession({ sessionId: 'x', summary: 'No host.', context: 'c', source: 'c' }),
+      ).rejects.toThrow(/host/)
+      expect(existsSync(join(repoDir(), 'sessions'))).toBe(false)
+    })
+
+    it('forgets an entry by id, and survives an index rebuild', async () => {
+      const store = await open()
+      const { session } = await store.logSession(first)
+      const other = await store.logSession({ ...first, sessionId: 'second' })
+      await store.close()
+      for (const suffix of ['', '-wal', '-shm'])
+        rmSync(join(dataDir(), `index.sqlite${suffix}`), { force: true })
+      const reopened = await open()
+      expect(await reopened.findSessions({ limit: 5 })).toHaveLength(2)
+      const gone = await reopened.forget(session.id, 'c')
+      expect(gone).toMatchObject({ kind: 'session', session: { sessionId: first.sessionId } })
+      expect((await reopened.findSessions({ limit: 5 })).map((entry) => entry.id)).toEqual([
+        other.session.id,
+      ])
+    })
+  })
+
   describe('index as a rebuildable cache', () => {
     it('rebuilds from the files after index.sqlite is deleted', async () => {
       const first = await open()

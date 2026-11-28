@@ -18,7 +18,7 @@ import {
 import { normaliseTime } from './time.ts'
 
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
-const ID_PATTERN = /^[mcr]_[a-z2-7]{8}$/
+const ID_PATTERN = /^[mcrs]_[a-z2-7]{8}$/
 const UNFENCED_FORMAT = 'markdown'
 const MIN_FENCE = 3
 
@@ -36,12 +36,15 @@ export function isValidId(id: string): boolean {
   return ID_PATTERN.test(id)
 }
 
-export function randomId(prefix: 'm' | 'c' | 'r', randomBytes: Uint8Array): string {
+/** What an id's first letter says it names: memory, checkpoint, reference, session log entry. */
+export type IdPrefix = 'm' | 'c' | 'r' | 's'
+
+export function randomId(prefix: IdPrefix, randomBytes: Uint8Array): string {
   const chars = [...randomBytes.slice(0, 8)].map((byte) => ID_ALPHABET[byte % ID_ALPHABET.length])
   return `${prefix}_${chars.join('')}`
 }
 
-function requireId(data: Record<string, unknown>, prefix: 'm' | 'c' | 'r'): string {
+export function requireId(data: Record<string, unknown>, prefix: IdPrefix): string {
   const id = requiredString(data, 'id')
   if (!isValidId(id) || !id.startsWith(`${prefix}_`)) throw new Error(`invalid id "${id}"`)
   return id

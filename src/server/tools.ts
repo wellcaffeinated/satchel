@@ -6,7 +6,9 @@ import { clientFromEnvelope } from './client-identity.ts'
 import {
   briefSchema,
   checkpointSchema,
+  findSessionsSchema,
   forgetSchema,
+  logSessionSchema,
   memorizeSchema,
   readSchema,
   recallSchema,
@@ -25,12 +27,14 @@ type ToolName =
   | 'forget'
   | 'checkpoint'
   | 'review'
+  | 'log_session'
+  | 'find_sessions'
 
 export const TOOL_DESCRIPTIONS = {
   brief:
     'Load your long-term memory. Call this once at the start of every conversation, before other work, even if you already saw Satchel instructions. Returns standing facts and preferences (core), the topic map with the tags, file types and `about` entities in use, the machines that have machine-specific memories, and where work stopped: the checkpoint for `context` and `thread`, or the most recent checkpoints when they are not given. In a git repo pass `context` (origin as host/owner/repo, else the directory name), the current branch as `thread`, and `host` (this machine\'s short hostname); outside one, `context` is a short name for the undertaking. If you will write code, also pass `tags: ["code"]`, the `filetypes` involved and a tag for each library in use ("svelte"): the rules for that work are then loaded in full, and a rule labelled with a library loads only when its tag is given. Pass `about` (["person:alice"]) to load what is known about who or what the conversation concerns.',
   recall:
-    'Fetch stored memories. Call before work that matches a topic trigger, when the user refers to an earlier session, before guessing at a convention or preference, and before writing code that the brief did not load rules for. Give `query` to search, `topic` to list a topic, `about` to list what concerns a person, place or thing (e.g. ["person:alice"]), or `filetypes` and `tags` to load the rules for some work (e.g. filetypes ["py"], tags ["code"]); they combine, and `kind` (one of rule, fact, event, preference) narrows to that kind, or alone lists every memory of it. Pass `context` and `host` so local memories come first in listings and are preferred in searches. Expired memories are left out. Results are whole memories in pages: when a page ends with "Next page", call again with that `offset` until you have them all.',
+    'Fetch stored memories. Call before work that matches a topic trigger, before guessing at a convention or preference, and before writing code that the brief did not load rules for. Give `query` to search, `topic` to list a topic, `about` to list what concerns a person, place or thing (e.g. ["person:alice"]), or `filetypes` and `tags` to load the rules for some work (e.g. filetypes ["py"], tags ["code"]); they combine, and `kind` (one of rule, fact, event, preference) narrows to that kind, or alone lists every memory of it. Pass `context` and `host` so local memories come first in listings and are preferred in searches. Expired memories are left out. Results are whole memories in pages: when a page ends with "Next page", call again with that `offset` until you have them all.',
   memorize:
     'Save one durable memory. Call when the user asks you to remember something, corrects you, states a preference, or you learn something non-obvious that would have saved time. First paragraph: the rule or fact, 1-5 sentences; examples may follow. Not for what the repo records, secrets, or task progress (`checkpoint`). `kind`: rule, fact (default), event (with `date`) or preference; `origin`: stated when the user said it, inferred (default) when you concluded it. `about`: who or what it concerns (["person:alice"]); `expires`: when it stops applying. scope: global by default, including preferences; context only for facts about that repository or undertaking; host only for facts about that machine. Set `filetypes` or `tags` only when a rule is limited to that work: it then loads automatically. Use an existing topic; a new one needs `topic_trigger`. To update a memory, give `replaces` plus only the fields that change; the rest are kept ([] clears a list, null clears date or expires).',
   // biome-ignore lint/style/useNamingConvention: tool name fixed by docs/design.md
@@ -38,11 +42,17 @@ export const TOOL_DESCRIPTIONS = {
     'Save verbatim material to consult or copy later: a config file (biome.json), a template, a checklist, a script. Give a short `title` and a one-line `description` of what it is for: they are what search matches and what listings show. `content` is stored exactly as given; `format` is its language. Use `memorize` for rules and facts; references are never loaded automatically, only listed by `recall` and `brief`, and fetched with `read`. topic, scope, filetypes, tags, about and expires work as for `memorize`; `replaces` updates one in place, keeping the fields left out.',
   read: 'Return the full content of a reference (r_...) that `recall` or `brief` listed, or of a memory (m_...), expired or not.',
   forget:
-    'Delete a memory (m_...), reference (r_...) or checkpoint (c_...) by id; the reply says what went. Call when the user asks you to forget something, or a memory is wrong or obsolete and not worth rewriting with `memorize` + `replaces`.',
+    'Delete a memory (m_...), reference (r_...), checkpoint (c_...) or session log entry (s_...) by id; the reply says what went. Call when the user asks you to forget something, or a memory is wrong or obsolete and not worth rewriting with `memorize` + `replaces`.',
   checkpoint:
     'Record where work stopped on one thread of one context so a later session can resume. `context` and `thread` are what `brief` took: in a git repo the project id (host/owner/repo, else the directory name) and the branch; outside one, a short name for the undertaking ("grant-proposal") and "main" by default. Call when stopping work (end of session, hand-off, switching threads) with a 1-3 sentence summary: what is done, what is next, what blocks, and the HEAD `commit` for code. Overwrites the previous checkpoint for that thread; omitting `summary` or `commit` keeps the stored one. `done: true` deletes it once the thread is merged, finished or abandoned.',
   review:
     'Report on the memory store for upkeep, not for normal work: the core (pinned memories, size, ranked candidates with scores), pairs of memories that may be duplicates, and memories nothing has used lately with hints about their metadata. Read-only. The overview ends with how to act on it. Call it when the user asks to tidy memory, or from a scheduled upkeep job.',
+  // biome-ignore lint/style/useNamingConvention: tool name fixed by docs/design.md
+  find_sessions:
+    'Find past sessions (conversations with an agent) by what they were about. Call this first when the user refers to an earlier session ("continue from the last session where we worked on the front-end design"), before searching transcripts. `query` searches the summaries, topics and things touched, favouring recent sessions; without it, newest first. Filter with `context` (the project id, as `brief` took it), `host` and `thread`. Each result gives the session id, machine, times, summary and transcript path: when its host is this machine, read the transcript for detail; the summary is a claim, so check it there.',
+  // biome-ignore lint/style/useNamingConvention: tool name fixed by docs/design.md
+  log_session:
+    "Record what one session was for, so later sessions can find it with `find_sessions`. Usually called by a background job that reads the transcript, not during normal work. One entry per `session_id`: calling again updates it, keeping the fields left out ([] clears a list). A new entry needs `host`, `context` and `summary`. `summary` says the session's purpose, main ideas, decisions and outcome in a few sentences; it replaces the stored one, so carry over what still matters. `topics` are search keywords; `touched` names the files, PRs and issues worked on.",
 } satisfies Record<ToolName, string>
 
 const INTERNAL_ERROR_TEXT = 'Satchel hit an internal error; the operation did not complete.'
@@ -171,6 +181,31 @@ export function registerSatchelTools(
       },
     },
     (args, context) => run('checkpoint', () => service.checkpoint(args, clientOf(context))),
+  )
+  server.registerTool(
+    'find_sessions',
+    {
+      title: 'Find past sessions',
+      description: TOOL_DESCRIPTIONS.find_sessions,
+      inputSchema: findSessionsSchema,
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    (args) => run('find_sessions', () => service.findSessions(args)),
+  )
+  server.registerTool(
+    'log_session',
+    {
+      title: 'Log a session',
+      description: TOOL_DESCRIPTIONS.log_session,
+      inputSchema: logSessionSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (args, context) => run('log_session', () => service.logSession(args, clientOf(context))),
   )
   server.registerTool(
     'review',

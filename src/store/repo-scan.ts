@@ -1,15 +1,17 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Checkpoint, Memory, Reference } from '../types.ts'
+import type { Checkpoint, Memory, Reference, SessionLog } from '../types.ts'
 import { hashContent, parseCheckpoint, parseMemory, parseReference } from './memory-files.ts'
+import { parseSession } from './session-files.ts'
 
 export type ScannedFile =
   | { kind: 'memory'; path: string; hash: string; memory: Memory }
   | { kind: 'checkpoint'; path: string; hash: string; checkpoint: Checkpoint }
   | { kind: 'reference'; path: string; hash: string; reference: Reference }
+  | { kind: 'session'; path: string; hash: string; session: SessionLog }
   | { kind: 'malformed'; path: string; hash: string; error: string }
 
-const ROOTS = ['memories', 'references', 'checkpoints'] as const
+const ROOTS = ['memories', 'references', 'checkpoints', 'sessions'] as const
 
 const PARSERS = {
   memories: (path: string, hash: string, raw: string): ScannedFile => ({
@@ -29,6 +31,12 @@ const PARSERS = {
     path,
     hash,
     checkpoint: parseCheckpoint(raw),
+  }),
+  sessions: (path: string, hash: string, raw: string): ScannedFile => ({
+    kind: 'session',
+    path,
+    hash,
+    session: parseSession(raw),
   }),
 } satisfies Record<(typeof ROOTS)[number], (path: string, hash: string, raw: string) => ScannedFile>
 
@@ -60,7 +68,7 @@ async function scanFile(
   }
 }
 
-/** Reads and parses every memory and checkpoint file under `repoDir`. */
+/** Reads and parses every memory, reference, checkpoint and session file under `repoDir`. */
 export async function scanRepo(repoDir: string): Promise<ScannedFile[]> {
   const perRoot = await Promise.all(
     ROOTS.map(async (root) => {

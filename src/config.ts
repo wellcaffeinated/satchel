@@ -25,6 +25,18 @@ export const MEMORY_ORIGINS = ['stated', 'inferred', 'imported'] as const
 export const DEFAULT_MEMORY_KIND = 'fact'
 export const DEFAULT_MEMORY_ORIGIN = 'inferred'
 export const RECENT_CHECKPOINTS_MAX = 10
+// The session log: one entry per client session. See docs/design.md "Session log".
+export const SESSION_SUMMARY_MAX_CHARS = 3_000
+export const SESSION_ID_MAX_CHARS = 100
+export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const SESSION_PATH_MAX_CHARS = 1_000
+export const SESSION_LIST_MAX_COUNT = 20
+export const SESSION_TOPIC_MAX_CHARS = 48
+export const SESSION_TOUCHED_MAX_CHARS = 200
+export const SESSIONS_DEFAULT_LIMIT = 5
+export const SESSIONS_MAX_LIMIT = 50
+// A brief with a context lists this many of its latest sessions, one line each.
+export const BRIEF_RECENT_SESSIONS_MAX = 3
 // Expired memories and references are hidden at once and deleted by a sweep this often.
 export const EXPIRY_SWEEP_INTERVAL_MS = 1000 * 60 * 60 * 24
 // Dates are rendered in this zone; stored values stay UTC.

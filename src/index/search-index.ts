@@ -18,11 +18,14 @@ import type {
   Reference,
   ReferenceSummary,
   Scope,
+  SessionLog,
+  SessionQuery,
 } from '../types.ts'
 import { matchQueryFromTokens, tokenize, toMatchQuery } from './fts-query.ts'
 import { cosine, reciprocalRankFusion } from './rank.ts'
+import { CREATE_SESSION_TABLES, createSessionIndex, SESSION_TABLES } from './session-index.ts'
 
-const SCHEMA_VERSION = 7
+const SCHEMA_VERSION = 8
 /** Candidates taken from each ranked list before fusion. */
 const CANDIDATES_PER_LIST = 100
 /** Cosine below this is noise, not a paraphrase. Tuned against bge-small. */
@@ -48,6 +51,7 @@ const INDEX_TABLES = [
   'checkpoints',
   'memories_fts',
   'vectors',
+  ...SESSION_TABLES,
 ]
 
 const CREATE_INDEX_TABLES = `
@@ -78,6 +82,7 @@ const CREATE_INDEX_TABLES = `
   CREATE VIRTUAL TABLE memories_fts USING fts5(
     id UNINDEXED, text, topic, tokenize = 'porter unicode61');
   CREATE TABLE vectors(id TEXT PRIMARY KEY, model TEXT NOT NULL, hash TEXT NOT NULL, vec BLOB NOT NULL);
+  ${CREATE_SESSION_TABLES}
 `
 
 // The recall log is usage data: it is created here but never dropped by a rebuild.
@@ -141,9 +146,10 @@ export interface SearchIndex {
   fileHashes(): Map<string, string>
   upsertMemory(input: { path: string; hash: string; memory: Memory }): void
   upsertCheckpoint(input: { path: string; hash: string; checkpoint: Checkpoint }): void
+  upsertSession(input: { path: string; hash: string; session: SessionLog }): void
   deleteByPath(path: string): void
   pathOfId(id: string): string | undefined
-  kindOfId(id: string): 'memory' | 'reference' | 'checkpoint' | undefined
+  kindOfId(id: string): 'memory' | 'reference' | 'checkpoint' | 'session' | undefined
   getMemory(id: string): Memory | undefined
   upsertReference(input: { path: string; hash: string; reference: Reference }): void
   getReference(id: string): Reference | undefined
@@ -156,6 +162,10 @@ export interface SearchIndex {
   /** A context's checkpoints, most recently updated first; one when thread is given. */
   listCheckpoints(context: string, thread?: string): Checkpoint[]
   recentCheckpoints(limit: number): Checkpoint[]
+  getSession(id: string): SessionLog | undefined
+  findSessionById(sessionId: string): SessionLog | undefined
+  /** Matching entries: by relevance and recency with a query, else newest activity first. */
+  findSessions(input: SessionQuery & { limit: number }): SessionLog[]
   topicCounts(): Map<string, number>
   /** kind ('filetype' | 'tag' | 'about') -> value -> count, most used first. */
   labelCounts(): { kind: string; value: string; count: number }[]
@@ -519,6 +529,8 @@ export function createSearchIndex({
     db.prepare(sql).run(...params)
   }
 
+  const sessions = createSessionIndex({ all, one, run })
+
   function transaction(work: () => void): void {
     db.exec('BEGIN')
     try {
@@ -538,6 +550,7 @@ export function createSearchIndex({
     run('DELETE FROM checkpoints WHERE id = ?', [id])
     run('DELETE FROM reference_docs WHERE id = ?', [id])
     run('DELETE FROM reference_docs_fts WHERE id = ?', [id])
+    sessions.remove(id)
   }
 
   function claimId({ id, path: filePath }: { id: string; path: string }): void {
@@ -722,6 +735,28 @@ export function createSearchIndex({
           checkpoint.summary,
         ],
       )
+    })
+  }
+
+  function upsertSession({
+    path: filePath,
+    hash,
+    session,
+  }: Parameters<SearchIndex['upsertSession']>[0]) {
+    transaction(() => {
+      claimId({ id: session.id, path: filePath })
+      const twin = sessions.findBySessionId(session.sessionId)
+      if (twin && twin.id !== session.id)
+        throw new Error(`session log for ${session.sessionId} already exists as ${twin.id}`)
+      removeRowsForId(session.id)
+      run('DELETE FROM files WHERE path = ?', [filePath])
+      run('INSERT INTO files(path, hash, kind, id) VALUES (?, ?, ?, ?)', [
+        filePath,
+        hash,
+        'session',
+        session.id,
+      ])
+      sessions.insert(session)
     })
   }
 
@@ -918,13 +953,19 @@ export function createSearchIndex({
       new Map(all('SELECT path, hash FROM files').map((r) => [text(r, 'path'), text(r, 'hash')])),
     upsertMemory,
     upsertCheckpoint,
+    upsertSession,
     deleteByPath,
     pathOfId(id) {
       return optionalText(one('SELECT path FROM files WHERE id = ?', [id]) ?? {}, 'path')
     },
     kindOfId(id) {
       const kind = optionalText(one('SELECT kind FROM files WHERE id = ?', [id]) ?? {}, 'kind')
-      return kind === 'memory' || kind === 'reference' || kind === 'checkpoint' ? kind : undefined
+      return kind === 'memory' ||
+        kind === 'reference' ||
+        kind === 'checkpoint' ||
+        kind === 'session'
+        ? kind
+        : undefined
     },
     getMemory,
     getCheckpoint(id) {
@@ -950,6 +991,9 @@ export function createSearchIndex({
         toCheckpoint,
       )
     },
+    getSession: sessions.get,
+    findSessionById: sessions.findBySessionId,
+    findSessions: sessions.find,
     upsertReference,
     getReference,
     findReferences,

@@ -12,6 +12,7 @@ import {
   type Forgotten,
   type Host,
   type Labels,
+  type LogSessionInput,
   type MemorizeInput,
   type MemorizeResult,
   type Memory,
@@ -21,6 +22,8 @@ import {
   type ReferenceSummary,
   SatchelError,
   type SaveReferenceInput,
+  type SessionLog,
+  type SessionQuery,
   type SimilarPair,
   type Store,
   type Topic,
@@ -29,6 +32,7 @@ import { createEmbeddingWorker } from './embedding-worker.ts'
 import { createGitRepo } from './git-repo.ts'
 import {
   hashContent,
+  type IdPrefix,
   randomId,
   renderCheckpoint,
   renderMemory,
@@ -36,6 +40,8 @@ import {
 } from './memory-files.ts'
 import { type ScannedFile, scanRepo } from './repo-scan.ts'
 import { createRepoWatcher } from './repo-watcher.ts'
+import { renderSession, sessionPath } from './session-files.ts'
+import { validateLogSession } from './session-validation.ts'
 import { safePathSegment, slugifyBody } from './slug.ts'
 import { formatTimestamp } from './time.ts'
 import { createTopicsFile } from './topics-file.ts'
@@ -102,6 +108,17 @@ function wordOverlap(a: Memory, b: Memory): number {
   const shared = [...first].filter((word) => second.has(word)).length
   const total = new Set([...first, ...second]).size
   return total === 0 ? 0 : shared / total
+}
+
+/** A session search as the index takes it: blank filters and queries mean none. */
+function sessionQuery(input: SessionQuery & { limit: number }) {
+  return {
+    query: undefinedIfEmpty(input.query),
+    context: undefinedIfEmpty(input.context),
+    host: undefinedIfEmpty(input.host),
+    thread: undefinedIfEmpty(input.thread),
+    limit: input.limit,
+  }
 }
 
 function checkpointPath(context: string, thread: string): string {
@@ -180,7 +197,7 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     return `${action}: ${subject} (via ${source})`
   }
 
-  function newId(prefix: 'm' | 'c' | 'r'): string {
+  function newId(prefix: IdPrefix): string {
     const id = randomId(prefix, randomBytes(8))
     return index.pathOfId(id) === undefined ? id : newId(prefix)
   }
@@ -201,6 +218,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
         index.upsertReference({ path: f.path, hash: f.hash, reference: f.reference }),
       checkpoint: (f: Extract<ScannedFile, { kind: 'checkpoint' }>) =>
         index.upsertCheckpoint({ path: f.path, hash: f.hash, checkpoint: f.checkpoint }),
+      session: (f: Extract<ScannedFile, { kind: 'session' }>) =>
+        index.upsertSession({ path: f.path, hash: f.hash, session: f.session }),
       malformed: (f: Extract<ScannedFile, { kind: 'malformed' }>) => {
         index.deleteByPath(f.path)
         warnOnce(f, 'skipping malformed file', f.error)
@@ -210,6 +229,7 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       if (file.kind === 'memory') return indexers.memory(file)
       if (file.kind === 'reference') return indexers.reference(file)
       if (file.kind === 'checkpoint') return indexers.checkpoint(file)
+      if (file.kind === 'session') return indexers.session(file)
       return indexers.malformed(file)
     } catch (error) {
       index.deleteByPath(file.path)
@@ -501,6 +521,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     if (reference) return { kind: 'reference', reference }
     const checkpoint = index.getCheckpoint(id)
     if (checkpoint) return { kind: 'checkpoint', checkpoint }
+    const session = index.getSession(id)
+    if (session) return { kind: 'session', session }
     return undefined
   }
 
@@ -508,7 +530,10 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     const path = index.pathOfId(id)
     const entry = entryOf(id)
     if (path === undefined || entry === undefined)
-      throw new SatchelError('not_found', `No memory or checkpoint with id "${id}".`)
+      throw new SatchelError(
+        'not_found',
+        `No memory, reference, checkpoint or session log entry with id "${id}".`,
+      )
     await removeRepoFile(path)
     index.deleteByPath(path)
     await repo.commit({
@@ -559,6 +584,34 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       message: commitMessage('checkpoint', `${fields.context} @ ${fields.thread}`, source),
     })
     return checkpoint
+  }
+
+  async function logSessionLocked(input: LogSessionInput) {
+    const existing = index.findSessionById(input.sessionId.trim())
+    const fields = validateLogSession(input, existing)
+    const source = cleanClientName(input.source)
+    const timestamp = formatTimestamp(now())
+    const session: SessionLog = {
+      id: existing?.id ?? newId('s'),
+      ...fields,
+      created: existing?.created ?? timestamp,
+      updated: timestamp,
+      source,
+    }
+    // The file stays where it was first written, even if the context changes.
+    const path = (existing ? index.pathOfId(existing.id) : undefined) ?? sessionPath(session)
+    const content = renderSession(session)
+    await writeRepoFile(path, content)
+    index.upsertSession({ path, hash: hashContent(content), session })
+    await repo.commit({
+      paths: [path],
+      message: commitMessage(
+        existing ? 'update' : 'session',
+        `${session.id} in ${session.context}`,
+        source,
+      ),
+    })
+    return { session, created: existing === undefined }
   }
 
   async function dropCheckpointLocked(context: string, thread: string, rawSource: string) {
@@ -618,6 +671,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       queue.run(() => dropCheckpointLocked(context, thread, source)),
     checkpoints: async (context, thread) => index.listCheckpoints(context, thread),
     recentCheckpoints: async (limit) => index.recentCheckpoints(limit),
+    logSession: (input) => queue.run(() => logSessionLocked(input)),
+    findSessions: async (input) => index.findSessions(sessionQuery(input)),
     contextMemoryCount: async (context) => index.contextMemoryCount(context),
     hosts,
     sync,

@@ -87,6 +87,55 @@ export interface Checkpoint {
   summary: string // may be empty
 }
 
+/**
+ * What one Claude Code session (or any client's conversation) was for, so a later session can
+ * find it before reading its transcript. One entry per `sessionId`. See docs/design.md.
+ */
+export interface SessionLog {
+  id: string // "s_" + 8 base32 chars
+  sessionId: string // the client's own session id
+  host: string // the machine the transcript lives on
+  context: string
+  thread?: string
+  cwd?: string
+  transcriptPath?: string
+  started?: string // ISO 8601 UTC
+  lastActivity?: string
+  topics?: string[] // short keywords; absent when empty
+  touched?: string[] // files, PRs, issues; absent when empty
+  created: string
+  updated: string
+  source: string
+  summary: string
+}
+
+/**
+ * Fields of a `log_session` call. An existing entry for `sessionId` is patched: fields left
+ * undefined keep their stored values, and an empty list clears one.
+ */
+export interface LogSessionInput {
+  sessionId: string
+  host?: string
+  context?: string
+  thread?: string
+  cwd?: string
+  transcriptPath?: string
+  started?: string
+  lastActivity?: string
+  summary?: string
+  topics?: string[]
+  touched?: string[]
+  source: string
+}
+
+/** Which session log entries to find: all of them filter, `query` also ranks. */
+export interface SessionQuery {
+  query?: string
+  context?: string
+  host?: string
+  thread?: string
+}
+
 export interface Topic {
   name: string
   trigger: string
@@ -209,6 +258,7 @@ export type Forgotten =
   | { kind: 'memory'; memory: Memory }
   | { kind: 'reference'; reference: ReferenceSummary }
   | { kind: 'checkpoint'; checkpoint: Checkpoint }
+  | { kind: 'session'; session: SessionLog }
 
 /** Thrown by Store for caller mistakes; the message is safe to show to a model. */
 export class SatchelError extends Error {
@@ -252,7 +302,7 @@ export interface Store {
     id: string,
   ): Promise<{ kind: 'memory'; memory: Memory } | { kind: 'reference'; reference: Reference }>
   memorize(input: MemorizeInput): Promise<MemorizeResult>
-  /** Deletes a memory, reference or checkpoint by id. Throws SatchelError("not_found"). */
+  /** Deletes a memory, reference, checkpoint or session log entry by id. Throws SatchelError("not_found"). */
   forget(id: string, source: string): Promise<Forgotten>
   checkpoint(input: CheckpointInput): Promise<Checkpoint>
   /** Removes the checkpoint for a thread; no error when there is none. */
@@ -261,6 +311,13 @@ export interface Store {
   checkpoints(context: string, thread?: string): Promise<Checkpoint[]>
   /** The most recently updated checkpoints across every context. */
   recentCheckpoints(limit: number): Promise<Checkpoint[]>
+  /** Creates or patches the session log entry for `sessionId`; says which it did. */
+  logSession(input: LogSessionInput): Promise<{ session: SessionLog; created: boolean }>
+  /**
+   * Session log entries matching the filters. With `query`, by relevance and recency together
+   * (at most the search candidates); without, newest activity first.
+   */
+  findSessions(input: SessionQuery & { limit: number }): Promise<SessionLog[]>
   /** Number of live context-scoped memories of a context. */
   contextMemoryCount(context: string): Promise<number>
   /** Machines that have host-scoped memories, most memories first. */

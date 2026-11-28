@@ -154,12 +154,14 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
     expect(instructions.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS)
   })
 
-  it('lists eight tools with annotations and tight descriptions', async () => {
+  it('lists ten tools with annotations and tight descriptions', async () => {
     const { tools } = await client().listTools()
     expect(tools.map((tool) => tool.name).toSorted()).toEqual([
       'brief',
       'checkpoint',
+      'find_sessions',
       'forget',
+      'log_session',
       'memorize',
       'read',
       'recall',
@@ -275,6 +277,72 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
       arguments: { text: 'A fact.', topic: 'Bad Topic', topic_trigger: 'read before x' },
     })
     expect(isError(result)).toBe(true)
+  })
+
+  it('log_session saves then updates, find_sessions finds it, brief lists it', async () => {
+    const sessionId = `sess-${era}`
+    const saved = await client().callTool({
+      name: 'log_session',
+      arguments: {
+        session_id: sessionId,
+        host: 'agent',
+        context: 'github.com/me/sessions',
+        thread: 'feat/ui',
+        transcript_path: `/home/me/.claude/projects/x/${sessionId}.jsonl`,
+        started: '2026-11-12T17:00:00Z',
+        last_activity: '2026-11-12T17:40:00Z',
+        summary: 'Designed the front-end layout.',
+        topics: ['front-end design'],
+      },
+    })
+    expect(isError(saved)).toBe(false)
+    expect(textOf(saved)).toMatch(
+      new RegExp(
+        `^Session log s_\\w+ saved for session ${sessionId} \\(github.com/me/sessions @ feat/ui, host agent\\)\\.$`,
+      ),
+    )
+    const updated = await client().callTool({
+      name: 'log_session',
+      arguments: {
+        session_id: sessionId,
+        touched: ['src/Header.svelte'],
+        summary: 'Designed the front-end layout and the header.',
+      },
+    })
+    expect(textOf(updated)).toContain('updated for session')
+    expect(harness().store.sessions.get(sessionId)?.source).toBe('test-client')
+
+    const found = textOf(
+      await client().callTool({
+        name: 'find_sessions',
+        arguments: { query: 'front-end', context: 'github.com/me/sessions' },
+      }),
+    )
+    expect(found).toContain(
+      `- session ${sessionId} [github.com/me/sessions @ feat/ui | host agent |`,
+    )
+    expect(found).toContain('  Designed the front-end layout and the header.')
+    expect(found).toContain('  touched: src/Header.svelte')
+    expect(found).toContain(`  transcript: /home/me/.claude/projects/x/${sessionId}.jsonl`)
+
+    const brief = textOf(
+      await client().callTool({ name: 'brief', arguments: { context: 'github.com/me/sessions' } }),
+    )
+    expect(brief).toContain('Latest sessions (find_sessions with context="github.com/me/sessions"')
+    expect(brief).toMatch(
+      new RegExp(`^- ${sessionId} \\(agent, feat/ui, 2026-11-12\\): Designed`, 'm'),
+    )
+  })
+
+  it('log_session without the fields of a new entry is an error; find_sessions says when none match', async () => {
+    const missing = await client().callTool({
+      name: 'log_session',
+      arguments: { session_id: `lonely-${era}`, summary: 'No host or context.' },
+    })
+    expect(isError(missing)).toBe(true)
+    expect(textOf(missing)).toMatch(/host/)
+    const none = await client().callTool({ name: 'find_sessions', arguments: { query: 'zebra' } })
+    expect(textOf(none)).toBe('No matching sessions in the session log.')
   })
 
   it('checkpoint upserts and done deletes', async () => {
@@ -450,7 +518,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
     expect(textOf(ok)).toBe('Deleted m_bbbbbbbb: The app image needs the onnx runtime.')
     const again = await client().callTool({ name: 'forget', arguments: { id: 'm_bbbbbbbb' } })
     expect(isError(again)).toBe(true)
-    expect(textOf(again)).toContain('No memory or checkpoint')
+    expect(textOf(again)).toContain('No memory, reference, checkpoint')
   })
 
   it('hides unexpected store errors behind a generic message', async () => {

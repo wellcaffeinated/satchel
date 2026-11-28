@@ -6,6 +6,7 @@ import {
   type Forgotten,
   type Host,
   type Labels,
+  type LogSessionInput,
   type MemorizeInput,
   type Memory,
   type MemoryUsage,
@@ -15,6 +16,8 @@ import {
   type ReferenceSummary,
   SatchelError,
   type SaveReferenceInput,
+  type SessionLog,
+  type SessionQuery,
   type SimilarPair,
   type Store,
   type Topic,
@@ -29,6 +32,7 @@ export interface FakeStoreSeed {
   memories?: Memory[]
   references?: Reference[]
   checkpoints?: Checkpoint[]
+  sessions?: SessionLog[]
   /** What `usage` reports, whatever the window. */
   usage?: MemoryUsage[]
   /** What `activeContexts` reports, whatever the window. */
@@ -44,6 +48,8 @@ export interface FakeStore extends Store {
   readonly memories: Map<string, Memory>
   readonly references: Map<string, Reference>
   readonly checkpointsByKey: Map<string, Checkpoint>
+  /** By the client's session id. */
+  readonly sessions: Map<string, SessionLog>
   closed(): boolean
 }
 
@@ -119,6 +125,8 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
   const recallLog: FakeRecallLogEntry[] = []
   const nextMemoryId = idGenerator('m')
   const nextCheckpointId = idGenerator('c')
+  const sessions = new Map((seed.sessions ?? []).map((entry) => [entry.sessionId, entry]))
+  const nextSessionId = idGenerator('s')
   const state = { closed: false }
 
   const live = () => [...memories.values()].filter(isLive)
@@ -314,8 +322,17 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
       references.delete(id)
       return { kind: 'reference', reference }
     }
+    const session = [...sessions.values()].find((entry) => entry.id === id)
+    if (session) {
+      sessions.delete(session.sessionId)
+      return { kind: 'session', session }
+    }
     const found = [...checkpointsByKey].find(([, c]) => c.id === id)
-    if (found === undefined) throw new SatchelError('not_found', `No memory or checkpoint ${id}.`)
+    if (found === undefined)
+      throw new SatchelError(
+        'not_found',
+        `No memory, reference, checkpoint or session log entry ${id}.`,
+      )
     checkpointsByKey.delete(found[0])
     return { kind: 'checkpoint', checkpoint: found[1] }
   }
@@ -353,6 +370,50 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
       .slice(0, limit)
   }
 
+  async function logSession(input: LogSessionInput) {
+    const previous = sessions.get(input.sessionId)
+    const { source, ...patch } = input
+    const fields = given(patch)
+    const saved: SessionLog = {
+      ...previous,
+      ...fields,
+      id: previous?.id ?? nextSessionId(),
+      sessionId: input.sessionId,
+      host: requireField(fields.host ?? previous?.host, 'host'),
+      context: requireField(fields.context ?? previous?.context, 'context'),
+      summary: requireField(fields.summary ?? previous?.summary, 'summary'),
+      created: previous?.created ?? FIXED_TIME,
+      updated: FIXED_TIME,
+      source,
+    }
+    sessions.set(saved.sessionId, saved)
+    return { session: saved, created: previous === undefined }
+  }
+
+  /** Every filter given must match; a query needs any of its words in the summary or topics. */
+  function matchesSession(entry: SessionLog, query: SessionQuery): boolean {
+    const filters = [
+      [query.context, entry.context],
+      [query.host, entry.host],
+      [query.thread, entry.thread],
+    ]
+    if (filters.some(([asked, own]) => asked !== undefined && asked !== own)) return false
+    if (query.query === undefined) return true
+    const haystack = [entry.summary, ...(entry.topics ?? [])].join(' ').toLowerCase()
+    return query.query
+      .toLowerCase()
+      .split(/\s+/)
+      .some((word) => word !== '' && haystack.includes(word))
+  }
+
+  async function findSessions(input: SessionQuery & { limit: number }) {
+    const activity = (entry: SessionLog) => entry.lastActivity ?? entry.updated
+    return [...sessions.values()]
+      .filter((entry) => matchesSession(entry, input))
+      .toSorted((a, b) => activity(b).localeCompare(activity(a)))
+      .slice(0, input.limit)
+  }
+
   async function contextMemoryCount(context: string): Promise<number> {
     return live().filter((m) => m.scope === 'context' && m.context === context).length
   }
@@ -372,6 +433,7 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     memories,
     references,
     checkpointsByKey,
+    sessions,
     closed: () => state.closed,
     core: async () => coreText,
     topics,
@@ -392,6 +454,8 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     dropCheckpoint,
     checkpoints,
     recentCheckpoints,
+    logSession,
+    findSessions,
     contextMemoryCount,
     hosts,
     close: async () => {

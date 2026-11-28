@@ -9,6 +9,10 @@ import {
   DEFAULT_MEMORY_ORIGIN,
   HOST_MAX_CHARS,
   LABEL_MAX_CHARS,
+  SESSION_ID_MAX_CHARS,
+  SESSION_PATH_MAX_CHARS,
+  SESSION_TOPIC_MAX_CHARS,
+  SESSION_TOUCHED_MAX_CHARS,
   THREAD_MAX_CHARS,
   TOPIC_NAME_MAX_CHARS,
   TRIGGER_MAX_CHARS,
@@ -22,6 +26,7 @@ import type {
   Memory,
   Reference,
   ReferenceSummary,
+  SessionLog,
   Topic,
 } from '../types.ts'
 import { type Page, runningTotals } from './paging.ts'
@@ -47,6 +52,7 @@ export const USAGE_RULES = [
   '- Repository conventions and context memories override global preferences.',
   '- Call `memorize` when the user asks you to remember something, corrects you, states a preference, or you learn a non-obvious fact that would have saved time. One fact per call. Do not save what the repo or its docs already record.',
   '- Save memories as global unless they are true only of one repository or undertaking (scope `context`) or one machine (scope `host`). Preferences and general facts stay global even when learned while working on a particular machine.',
+  '- When the user refers to an earlier session, call `find_sessions` first: it gives what each session was about, its machine and its transcript path.',
   '- Call `checkpoint` when stopping work on a thread (a branch, or any undertaking that spans conversations). A recalled checkpoint is a claim about the past: compare its commit with the repo before relying on it.',
   '- When a memory you read is wrong or out of date, fix it now with `memorize` and `replaces` (or `forget` it), and tell the user what you changed.',
   '- Say "you told me" only of memories marked stated; the others are conclusions an agent drew.',
@@ -76,6 +82,8 @@ export interface BriefData {
   /** The most recently updated checkpoints anywhere, when no context was asked for. */
   recent: Checkpoint[]
   contextMemoryCount: number
+  /** The context's latest sessions, when a context was asked for. */
+  sessions?: SessionLog[]
   /** Every label in use. */
   labels: Labels
   /** Memories loaded for the work the caller described, when it described any. */
@@ -109,6 +117,8 @@ export interface Renderer {
   renderReference(reference: Reference): string
   renderCheckpoint(checkpoint: Checkpoint): string
   renderRecentCheckpointLine(checkpoint: Checkpoint): string
+  renderSession(session: SessionLog): string
+  renderRecentSessionLine(session: SessionLog): string
   renderBrief(data: BriefData): string
 }
 
@@ -290,6 +300,11 @@ function workArguments(work: WorkLabels): string {
 
 /** The line after a recall page, when there is anything more to say. */
 export function recallFooter(page: Page<unknown>): string[] {
+  return pageFooter(page, 'recall')
+}
+
+/** The line after a page of a tool's results, naming the tool to call for the next one. */
+export function pageFooter(page: Page<unknown>, tool: string): string[] {
   if (page.total === 0) return []
   if (page.items.length === 0) {
     return [`No more matches: offset ${page.start} is past the last of ${page.total}.`]
@@ -297,7 +312,7 @@ export function recallFooter(page: Page<unknown>): string[] {
   if (page.start === 0 && page.end === page.total) return []
   const range = `Showing ${page.start + 1}–${page.end} of ${page.total}.`
   if (page.end === page.total) return [range]
-  return [`${range} Next page: call recall with the same arguments and offset=${page.end}.`]
+  return [`${range} Next page: call ${tool} with the same arguments and offset=${page.end}.`]
 }
 
 function renderHostLine(host: Host): string {
@@ -321,6 +336,17 @@ function renderHosts(data: BriefData): string[] {
       ...current,
     ].join('\n'),
   ]
+}
+
+function sessionThread(session: SessionLog): string {
+  const context = flattenLine(session.context, CONTEXT_MAX_CHARS)
+  return session.thread === undefined
+    ? context
+    : `${context} @ ${flattenLine(session.thread, THREAD_MAX_CHARS)}`
+}
+
+function sessionList(values: string[] | undefined, maxChars: number): string {
+  return (values ?? []).map((value) => flattenLine(value, maxChars)).join(', ')
 }
 
 function renderUsage(): string {
@@ -387,6 +413,62 @@ export function createRenderer(options: { timeZone: string }): Renderer {
     return `- ${threadName(checkpoint)} (${when}): ${summary || '(no summary)'}`
   }
 
+  function sessionTimes(session: SessionLog): string {
+    const last = session.lastActivity ?? session.updated
+    if (session.started === undefined) return `last active ${minute(last)}`
+    return `${minute(session.started)} to ${minute(last)}`
+  }
+
+  /**
+   * `- session <id> [context @ thread | host | times] (s_x)`, then the summary, topics,
+   * things touched and where the transcript is, indented.
+   */
+  function renderSession(session: SessionLog): string {
+    const sessionId = flattenLine(session.sessionId, SESSION_ID_MAX_CHARS)
+    const parts = [
+      sessionThread(session),
+      `host ${flattenLine(session.host, HOST_MAX_CHARS)}`,
+      sessionTimes(session),
+    ]
+    const header = `- session ${sessionId} [${parts.join(' | ')}] (${flattenLine(session.id, 16)})`
+    const details = [
+      indentContinuation(session.summary, ENTRY_INDENT),
+      ...(session.topics?.length
+        ? [`topics: ${sessionList(session.topics, SESSION_TOPIC_MAX_CHARS)}`]
+        : []),
+      ...(session.touched?.length
+        ? [`touched: ${sessionList(session.touched, SESSION_TOUCHED_MAX_CHARS)}`]
+        : []),
+      ...(session.transcriptPath === undefined
+        ? []
+        : [`transcript: ${flattenLine(session.transcriptPath, SESSION_PATH_MAX_CHARS)}`]),
+      ...(session.cwd === undefined
+        ? []
+        : [`cwd: ${flattenLine(session.cwd, SESSION_PATH_MAX_CHARS)}`]),
+    ]
+    return [header, ...details.map((line) => `${ENTRY_INDENT}${line}`)].join('\n')
+  }
+
+  /** `- <session id> (host, thread, last active day): first words of the summary`. */
+  function renderRecentSessionLine(session: SessionLog): string {
+    const where = [
+      flattenLine(session.host, HOST_MAX_CHARS),
+      ...(session.thread === undefined ? [] : [flattenLine(session.thread, THREAD_MAX_CHARS)]),
+      day(session.lastActivity ?? session.updated),
+    ].join(', ')
+    const summary = flattenLine(session.summary, RECENT_SUMMARY_SHOWN_CHARS)
+    return `- ${flattenLine(session.sessionId, SESSION_ID_MAX_CHARS)} (${where}): ${summary}`
+  }
+
+  function renderRecentSessions(sessions: SessionLog[], rawContext: string): string[] {
+    if (sessions.length === 0) return []
+    const context = flattenLine(rawContext, CONTEXT_MAX_CHARS)
+    return [
+      `Latest sessions (find_sessions with context="${context}" to search them or see one in full):`,
+      ...sessions.map(renderRecentSessionLine),
+    ]
+  }
+
   function renderLoaded(loaded: LoadedForWork): string {
     const heading = `## Loaded for this work (${describeWork(loaded.work)})`
     const { page } = loaded
@@ -438,6 +520,7 @@ export function createRenderer(options: { timeZone: string }): Renderer {
       `## Context ${context}`,
       `Context memories: ${data.contextMemoryCount} (recall with context="${context}").`,
       renderCheckpointSection(data, rawContext),
+      ...renderRecentSessions(data.sessions ?? [], rawContext),
     ].join('\n')
   }
 
@@ -477,6 +560,8 @@ export function createRenderer(options: { timeZone: string }): Renderer {
     renderReference,
     renderCheckpoint,
     renderRecentCheckpointLine,
+    renderSession,
+    renderRecentSessionLine,
     renderBrief,
   }
 }
