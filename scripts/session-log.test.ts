@@ -264,7 +264,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(JSON.parse(read(sessionState('summary.json')))).toEqual({
         summary: 'Summary number 1.',
         topics: ['checkout'],
-        touched: null,
+        related: null,
       })
     })
 

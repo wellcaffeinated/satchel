@@ -6,9 +6,9 @@ import {
   SESSION_ID_PATTERN,
   SESSION_LIST_MAX_COUNT,
   SESSION_PATH_MAX_CHARS,
+  SESSION_RELATED_MAX_CHARS,
   SESSION_SUMMARY_MAX_CHARS,
   SESSION_TOPIC_MAX_CHARS,
-  SESSION_TOUCHED_MAX_CHARS,
   THREAD_MAX_CHARS,
 } from '../config.ts'
 import { definedOnly } from '../defined-only.ts'
@@ -103,7 +103,7 @@ function sessionAsPatch(session: SessionLog): SessionPatch {
     lastActivity: session.lastActivity,
     summary: session.summary,
     topics: session.topics,
-    touched: session.touched,
+    related: session.related,
   }
 }
 
@@ -142,7 +142,7 @@ export function validateLogSession(
       started: optionalTime(merged.started, 'started'),
       lastActivity: optionalTime(merged.lastActivity, 'last_activity'),
       topics: shortList(merged.topics, 'topics', SESSION_TOPIC_MAX_CHARS),
-      touched: shortList(merged.touched, 'touched', SESSION_TOUCHED_MAX_CHARS),
+      related: shortList(merged.related, 'related', SESSION_RELATED_MAX_CHARS),
     }),
     summary: requireSummary(merged.summary),
   }

@@ -436,7 +436,7 @@ export function createSatchelService(options: {
       lastActivity: args.last_activity,
       summary: args.summary,
       topics: args.topics,
-      touched: args.touched,
+      related: args.related,
       source: client,
     })
     const verb = created ? 'saved' : 'updated'

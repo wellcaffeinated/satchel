@@ -177,7 +177,7 @@ Load the `log_session` tool with ToolSearch, then call it exactly once with:
 - session_id: the session id given.
 - summary: 3 to 6 plain sentences, under 1500 characters, covering the whole session so far: what the person wanted, the main ideas and decisions, what was done, and what was left open. When an earlier summary is given, write a new one that keeps what still matters from it and adds what the new part changed. No headings, lists or preamble.
 - topics: up to 8 short lowercase keywords someone might search for later (the subject, features, libraries, problems).
-- touched: up to 10 of the pull requests, issues and commits (short hashes) the session worked on, most important first (e.g. "PR #12", "issue #40", "6df560e"). Never files. Leave it out when there are none.
+- related: up to 10 of the pull requests, issues and commits (short hashes) the session worked on, most important first (e.g. "PR #12", "issue #40", "6df560e"). Never files. Leave it out when there are none.
 Pass no other arguments: the rest is filled in for you. Then reply with the single word done.'
 
 # Satchel's other writing tools, under both names the server's tools can have. The run is in
@@ -236,7 +236,7 @@ summarise() { # new_text facts_json context
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
     return 1
   fi
-  jq -c '.input | {summary, topics, touched}' "$record" >"$state/summary.json"
+  jq -c '.input | {summary, topics, related}' "$record" >"$state/summary.json"
   say "logged ($(jq -r '"\(.total_cost_usd // "?") USD, \(.duration_ms // "?") ms"' "$state/last-run.json" 2>/dev/null))"
 }
 

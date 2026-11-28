@@ -54,7 +54,7 @@ keeps its own (see "Session log").
 ## Session log
 
 After a session goes quiet or ends, a background job summarises its transcript and records
-it with the `log_session` tool: purpose, main ideas, topics, the PRs, issues and commits touched, plus the
+it with the `log_session` tool: purpose, main ideas, topics, related PRs, issues and commits, plus the
 session id, machine, context, branch, transcript path and times.
 
 - **Stop hook**: after every turn it starts the job with a delay (`SATCHEL_SESSION_LOG_IDLE`,

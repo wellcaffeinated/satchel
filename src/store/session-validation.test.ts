@@ -19,7 +19,7 @@ const STORED: SessionLog = {
   thread: 'main',
   started: '2026-11-27T14:00:00Z',
   topics: ['login'],
-  touched: ['PR #7'],
+  related: ['PR #7'],
   created: '2026-11-27T14:10:00Z',
   updated: '2026-11-27T14:10:00Z',
   source: 'test',
@@ -85,7 +85,7 @@ describe('validateLogSession', () => {
       context: 'github.com/me/app',
       thread: 'main',
       started: '2026-11-27T14:00:00Z',
-      touched: ['PR #7'],
+      related: ['PR #7'],
       summary: 'Login form done; next the signup page.',
     })
   })

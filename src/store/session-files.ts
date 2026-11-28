@@ -35,7 +35,7 @@ function optionalFields(data: Record<string, unknown>) {
     started: optionalTime(data, 'started'),
     lastActivity: optionalTime(data, 'last_activity'),
     topics: optionalStringList(data, 'topics'),
-    touched: optionalStringList(data, 'touched'),
+    related: optionalStringList(data, 'related'),
   }
   return definedOnly(fields)
 }
@@ -67,7 +67,7 @@ export function renderSession(session: SessionLog): string {
     // biome-ignore lint/style/useNamingConvention: frontmatter keys are snake_case, as the tool arguments
     last_activity: session.lastActivity,
     topics: session.topics?.length ? session.topics : undefined,
-    touched: session.touched?.length ? session.touched : undefined,
+    related: session.related?.length ? session.related : undefined,
   }
   return renderFrontmatter({
     data: {

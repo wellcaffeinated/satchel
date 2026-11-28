@@ -80,7 +80,7 @@ describe('session index', () => {
     expect(ids(index.findSessions({ limit: 2 }))).toEqual(['s_bbbbbbbb', 's_cccccccc'])
   })
 
-  it('searches summary, topics and touched, fusing relevance with recency', () => {
+  it('searches summary, topics and related, fusing relevance with recency', () => {
     const index = create()
     add(
       index,
@@ -93,16 +93,16 @@ describe('session index', () => {
     add(
       index,
       session('s_weaknew2', {
-        summary: 'Fixed a database migration; touched the design doc once.',
+        summary: 'Fixed a database migration; edited the design doc once.',
         lastActivity: '2026-11-20T00:00:00Z',
       }),
     )
-    add(index, session('s_touched2', { touched: ['PR #31', '4f2a9c1'] }))
+    add(index, session('s_related2', { related: ['PR #31', '4f2a9c1'] }))
     add(index, session('s_nomatch2', { lastActivity: '2026-11-25T00:00:00Z' }))
     const found = index.findSessions({ query: 'front-end design', limit: 10 }).map((e) => e.id)
     expect(found).toEqual(['s_strongol', 's_weaknew2'])
     expect(index.findSessions({ query: '4f2a9c1', limit: 10 }).map((e) => e.id)).toEqual([
-      's_touched2',
+      's_related2',
     ])
     expect(index.findSessions({ query: '*** ""', limit: 10 })).toEqual([])
   })

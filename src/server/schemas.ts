@@ -24,9 +24,9 @@ import {
   SESSION_ID_PATTERN,
   SESSION_LIST_MAX_COUNT,
   SESSION_PATH_MAX_CHARS,
+  SESSION_RELATED_MAX_CHARS,
   SESSION_SUMMARY_MAX_CHARS,
   SESSION_TOPIC_MAX_CHARS,
-  SESSION_TOUCHED_MAX_CHARS,
   SESSIONS_DEFAULT_LIMIT,
   SESSIONS_MAX_LIMIT,
   TAG_PATTERN,
@@ -371,8 +371,8 @@ export const logSessionShape = {
     .max(SESSION_LIST_MAX_COUNT)
     .optional()
     .describe('Short keywords someone might search for later, e.g. ["front-end design", "oauth"]'),
-  touched: z
-    .array(z.string().min(1).max(SESSION_TOUCHED_MAX_CHARS))
+  related: z
+    .array(z.string().min(1).max(SESSION_RELATED_MAX_CHARS))
     .max(SESSION_LIST_MAX_COUNT)
     .optional()
     .describe(

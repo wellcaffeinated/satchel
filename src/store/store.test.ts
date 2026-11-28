@@ -727,7 +727,7 @@ describe('store', () => {
         sessionId: first.sessionId,
         lastActivity: '2026-11-12T18:30:00Z',
         summary: 'Sketched the front-end design, then built the header.',
-        touched: ['PR #31'],
+        related: ['PR #31'],
         source: 'session-log',
       })
       expect(updated.created).toBe(false)
@@ -738,7 +738,7 @@ describe('store', () => {
         started: '2026-11-12T17:00:00Z',
         lastActivity: '2026-11-12T18:30:00Z',
         topics: ['front-end design'],
-        touched: ['PR #31'],
+        related: ['PR #31'],
         created: created.session.created,
       })
       expect(updated.session.updated > created.session.updated).toBe(true)

@@ -32,7 +32,7 @@ export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 export const SESSION_PATH_MAX_CHARS = 1_000
 export const SESSION_LIST_MAX_COUNT = 20
 export const SESSION_TOPIC_MAX_CHARS = 48
-export const SESSION_TOUCHED_MAX_CHARS = 200
+export const SESSION_RELATED_MAX_CHARS = 200
 export const SESSIONS_DEFAULT_LIMIT = 5
 export const SESSIONS_MAX_LIMIT = 50
 // A brief with a context lists this many of its latest sessions, one line each.

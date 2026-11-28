@@ -222,7 +222,7 @@ transcript_path: /home/me/.claude/projects/-workspace-app/0b6c3f2e-....jsonl
 started: 2026-11-27T14:02:00Z
 last_activity: 2026-11-27T16:40:00Z
 topics: [front-end design, svelte]      # search keywords, at most 20
-touched: [PR #12, 4f2a9c1]             # PRs, issues, commits, not files; at most 20
+related: [PR #12, 4f2a9c1]             # PRs, issues, commits, not files; at most 20
 created: 2026-11-27T14:12:00Z
 updated: 2026-11-27T16:50:00Z
 source: claude-code
@@ -308,8 +308,8 @@ All tools return text content written for a model to read (compact, no JSON dump
 | `forget` | `id` | Deletes a memory, reference, checkpoint or session log entry (`s_...`), and says what it was. |
 | `review` | `section?` (`core`, `duplicates` or `unused`), `offset?` | Read-only upkeep report (see "Review"). Without `section`, an overview of all three with the first few entries of each; with it, that section in full, paged like `recall`. |
 | `checkpoint` | `context`, `thread?` (default `main`), `commit?`, `summary?`, `done?` | Upserts the checkpoint; the reply says when it replaced an existing one, since the default `thread` makes that easy to do by accident. `done: true` deletes it (thread merged, finished or abandoned). |
-| `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `touched?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out (or blank) keeps its stored value, and `[]` clears a list; a text field can be replaced but not cleared. Times are stored as UTC timestamps, a bare day as its midnight. Meant for the plugin's background job (see "Session log"). |
-| `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, touched, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches; past that a line says to narrow the search. |
+| `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `related?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out (or blank) keeps its stored value, and `[]` clears a list; a text field can be replaced but not cleared. Times are stored as UTC timestamps, a bare day as its midnight. Meant for the plugin's background job (see "Session log"). |
+| `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, related, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches; past that a line says to narrow the search. |
 
 Topic names are lowercase kebab-case, at most 32 characters.
 
@@ -457,7 +457,7 @@ The session log answers "continue from the last session where we worked on the f
 design": find the session, then read its transcript if it is on this machine. It is kept
 apart from memories: entries are not facts to load, and `recall` never returns them.
 
-- Search: FTS5 (`porter unicode61`) over the summary, topics, touched and thread, with
+- Search: FTS5 (`porter unicode61`) over the summary, topics, related and thread, with
   topics weighted highest. There are no embeddings: like references, entries are found by
   their chosen words. Strong matches (bm25 within half of the best) come first, ranked by
   bm25 and by last activity fused by reciprocal rank, so the newest of them leads; weaker

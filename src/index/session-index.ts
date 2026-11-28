@@ -13,16 +13,16 @@ export const CREATE_SESSION_TABLES = `
   CREATE TABLE sessions(
     id TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, host TEXT NOT NULL,
     context TEXT NOT NULL, thread TEXT, cwd TEXT, transcript_path TEXT,
-    started TEXT, last_activity TEXT, topics TEXT NOT NULL, touched TEXT NOT NULL,
+    started TEXT, last_activity TEXT, topics TEXT NOT NULL, related TEXT NOT NULL,
     created TEXT NOT NULL, updated TEXT NOT NULL, source TEXT NOT NULL, summary TEXT NOT NULL);
   CREATE INDEX sessions_recent ON sessions(coalesce(last_activity, updated));
   CREATE VIRTUAL TABLE sessions_fts USING fts5(
-    id UNINDEXED, summary, topics, touched, thread, tokenize = 'porter unicode61');
+    id UNINDEXED, summary, topics, related, thread, tokenize = 'porter unicode61');
 `
 
 /** Full-text candidates ranked before recency is fused in. */
 const SEARCH_CANDIDATES = 100
-// bm25 column weights (id, summary, topics, touched, thread): topics are chosen keywords.
+// bm25 column weights (id, summary, topics, related, thread): topics are chosen keywords.
 const BM25_WEIGHTS = '0, 1.0, 2.0, 0.5, 0.5'
 // bm25 scores are negative, lower is better: a match scoring at least this share of the best
 // counts as strong.
@@ -70,7 +70,7 @@ function toSession(row: Row): SessionLog {
     lastActivity: optionalText(row, 'last_activity'),
   }
   const topics = list(row, 'topics')
-  const touched = list(row, 'touched')
+  const related = list(row, 'related')
   return {
     id: text(row, 'id'),
     sessionId: text(row, 'session_id'),
@@ -78,7 +78,7 @@ function toSession(row: Row): SessionLog {
     context: text(row, 'context'),
     ...definedOnly(optional),
     ...(topics.length === 0 ? {} : { topics }),
-    ...(touched.length === 0 ? {} : { touched }),
+    ...(related.length === 0 ? {} : { related }),
     created: text(row, 'created'),
     updated: text(row, 'updated'),
     source: text(row, 'source'),
@@ -102,7 +102,7 @@ export function createSessionIndex(db: SessionDb): SessionIndex {
   function insert(session: SessionLog): void {
     db.run(
       `INSERT INTO sessions(id, session_id, host, context, thread, cwd, transcript_path, started,
-         last_activity, topics, touched, created, updated, source, summary)
+         last_activity, topics, related, created, updated, source, summary)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         session.id,
@@ -115,7 +115,7 @@ export function createSessionIndex(db: SessionDb): SessionIndex {
         session.started ?? null,
         session.lastActivity ?? null,
         JSON.stringify(session.topics ?? []),
-        JSON.stringify(session.touched ?? []),
+        JSON.stringify(session.related ?? []),
         session.created,
         session.updated,
         session.source,
@@ -123,12 +123,12 @@ export function createSessionIndex(db: SessionDb): SessionIndex {
       ],
     )
     db.run(
-      'INSERT INTO sessions_fts(id, summary, topics, touched, thread) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO sessions_fts(id, summary, topics, related, thread) VALUES (?, ?, ?, ?, ?)',
       [
         session.id,
         session.summary,
         (session.topics ?? []).join(' '),
-        (session.touched ?? []).join(' '),
+        (session.related ?? []).join(' '),
         session.thread ?? '',
       ],
     )

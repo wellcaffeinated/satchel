@@ -11,8 +11,8 @@ import {
   LABEL_MAX_CHARS,
   SESSION_ID_MAX_CHARS,
   SESSION_PATH_MAX_CHARS,
+  SESSION_RELATED_MAX_CHARS,
   SESSION_TOPIC_MAX_CHARS,
-  SESSION_TOUCHED_MAX_CHARS,
   THREAD_MAX_CHARS,
   TOPIC_NAME_MAX_CHARS,
   TRIGGER_MAX_CHARS,
@@ -421,7 +421,7 @@ export function createRenderer(options: { timeZone: string }): Renderer {
 
   /**
    * `- session <id> [context @ thread | host | times] (s_x)`, then the summary, topics,
-   * things touched and where the transcript is, indented.
+   * related PRs, issues and commits and where the transcript is, indented.
    */
   function renderSession(session: SessionLog): string {
     const sessionId = flattenLine(session.sessionId, SESSION_ID_MAX_CHARS)
@@ -436,8 +436,8 @@ export function createRenderer(options: { timeZone: string }): Renderer {
       ...(session.topics?.length
         ? [`topics: ${sessionList(session.topics, SESSION_TOPIC_MAX_CHARS)}`]
         : []),
-      ...(session.touched?.length
-        ? [`touched: ${sessionList(session.touched, SESSION_TOUCHED_MAX_CHARS)}`]
+      ...(session.related?.length
+        ? [`related: ${sessionList(session.related, SESSION_RELATED_MAX_CHARS)}`]
         : []),
       ...(session.transcriptPath === undefined
         ? []
