@@ -149,7 +149,7 @@ export interface SearchIndex {
   upsertSession(input: { path: string; hash: string; session: SessionLog }): void
   deleteByPath(path: string): void
   pathOfId(id: string): string | undefined
-  kindOfId(id: string): 'memory' | 'reference' | 'checkpoint' | 'session' | undefined
+  kindOfId(id: string): FileKind | undefined
   getMemory(id: string): Memory | undefined
   upsertReference(input: { path: string; hash: string; reference: Reference }): void
   getReference(id: string): Reference | undefined
@@ -357,6 +357,10 @@ function blobToVector(value: SQLOutputValue | undefined): Float32Array {
   const copy = value.slice()
   return new Float32Array(copy.buffer, 0, Math.floor(copy.byteLength / BYTES_PER_FLOAT))
 }
+
+type FileKind = 'memory' | 'reference' | 'checkpoint' | 'session'
+const FILE_KINDS: FileKind[] = ['memory', 'reference', 'checkpoint', 'session']
+const FILE_KIND_BY_NAME = new Map<string, FileKind>(FILE_KINDS.map((kind) => [kind, kind]))
 
 const LABEL_KINDS = { filetypes: 'filetype', tags: 'tag', about: 'about' } as const
 /** The label kinds that drive loading by work; `about` only filters. */
@@ -746,8 +750,9 @@ export function createSearchIndex({
     transaction(() => {
       claimId({ id: session.id, path: filePath })
       const twin = sessions.findBySessionId(session.sessionId)
-      if (twin && twin.id !== session.id)
+      if (twin && twin.id !== session.id) {
         throw new Error(`session log for ${session.sessionId} already exists as ${twin.id}`)
+      }
       removeRowsForId(session.id)
       run('DELETE FROM files WHERE path = ?', [filePath])
       run('INSERT INTO files(path, hash, kind, id) VALUES (?, ?, ?, ?)', [
@@ -960,12 +965,7 @@ export function createSearchIndex({
     },
     kindOfId(id) {
       const kind = optionalText(one('SELECT kind FROM files WHERE id = ?', [id]) ?? {}, 'kind')
-      return kind === 'memory' ||
-        kind === 'reference' ||
-        kind === 'checkpoint' ||
-        kind === 'session'
-        ? kind
-        : undefined
+      return kind === undefined ? undefined : FILE_KIND_BY_NAME.get(kind)
     },
     getMemory,
     getCheckpoint(id) {

@@ -11,6 +11,7 @@ import {
   SESSION_TOUCHED_MAX_CHARS,
   THREAD_MAX_CHARS,
 } from '../config.ts'
+import { definedOnly } from '../defined-only.ts'
 import { type LogSessionInput, SatchelError, type SessionLog } from '../types.ts'
 import { normaliseTime } from './time.ts'
 
@@ -31,7 +32,7 @@ function requireLine(value: string | undefined, name: string, maxChars: number):
   return line
 }
 
-/** Undefined when absent or cleared with an empty string. */
+/** Undefined when absent or blank. */
 function optionalLine(value: string | undefined, name: string, maxChars: number) {
   const line = value?.replace(WHITESPACE, ' ').trim() ?? ''
   if (line === '') return undefined
@@ -41,11 +42,18 @@ function optionalLine(value: string | undefined, name: string, maxChars: number)
 
 function optionalTime(value: string | undefined, name: string): string | undefined {
   if (value === undefined || value.trim() === '') return undefined
-  const time = normaliseTime(value)
+  const time = asTimestamp(normaliseTime(value))
   if (time === undefined) {
     throw new SatchelError('invalid', `${name} "${value.slice(0, 40)}" is not an ISO 8601 time.`)
   }
   return time
+}
+
+// Entries are listed newest first by comparing these as text, so a bare day becomes its
+// midnight UTC, the instant `normaliseTime` gives the day.
+const DAY = /^\d{4}-\d{2}-\d{2}$/
+function asTimestamp(time: string | undefined): string | undefined {
+  return time !== undefined && DAY.test(time) ? `${time}T00:00:00Z` : time
 }
 
 function requireSessionId(value: string): string {
@@ -99,14 +107,14 @@ function sessionAsPatch(session: SessionLog): SessionPatch {
   }
 }
 
+/** A blank text field is not a change: the tool cannot clear one, and a patch keeps it. */
 function given(input: SessionPatch): Partial<SessionPatch> {
-  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined))
-}
-
-function defined<T extends object>(value: T): Partial<T> {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entry]) => entry !== undefined),
-  ) as Partial<T>
+  const isBlank = (value: unknown) => typeof value === 'string' && value.trim() === ''
+  return definedOnly(
+    Object.fromEntries(
+      Object.entries(input).map(([key, value]) => [key, isBlank(value) ? undefined : value]),
+    ),
+  )
 }
 
 /**
@@ -123,7 +131,7 @@ export function validateLogSession(
     sessionId: requireSessionId(merged.sessionId),
     host: requireLine(merged.host, 'host', HOST_MAX_CHARS),
     context: requireLine(merged.context, 'context', CONTEXT_MAX_CHARS),
-    ...defined({
+    ...definedOnly({
       thread: optionalLine(merged.thread, 'thread', THREAD_MAX_CHARS),
       cwd: optionalLine(merged.cwd, 'cwd', SESSION_PATH_MAX_CHARS),
       transcriptPath: optionalLine(

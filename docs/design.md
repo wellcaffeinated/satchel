@@ -308,8 +308,8 @@ All tools return text content written for a model to read (compact, no JSON dump
 | `forget` | `id` | Deletes a memory, reference, checkpoint or session log entry (`s_...`), and says what it was. |
 | `review` | `section?` (`core`, `duplicates` or `unused`), `offset?` | Read-only upkeep report (see "Review"). Without `section`, an overview of all three with the first few entries of each; with it, that section in full, paged like `recall`. |
 | `checkpoint` | `context`, `thread?` (default `main`), `commit?`, `summary?`, `done?` | Upserts the checkpoint; the reply says when it replaced an existing one, since the default `thread` makes that easy to do by accident. `done: true` deletes it (thread merged, finished or abandoned). |
-| `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `touched?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out keeps its stored value, `[]` clears a list and `""` a text field. Meant for the plugin's background job (see "Session log"). |
-| `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, touched, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches. |
+| `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `touched?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out (or blank) keeps its stored value, and `[]` clears a list; a text field can be replaced but not cleared. Times are stored as UTC timestamps, a bare day as its midnight. Meant for the plugin's background job (see "Session log"). |
+| `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, touched, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches; past that a line says to narrow the search. |
 
 Topic names are lowercase kebab-case, at most 32 characters.
 
@@ -459,9 +459,11 @@ apart from memories: entries are not facts to load, and `recall` never returns t
 
 - Search: FTS5 (`porter unicode61`) over the summary, topics, touched and thread, with
   topics weighted highest. There are no embeddings: like references, entries are found by
-  their chosen words. The candidates are ranked twice, by bm25 and by last activity, and
-  fused by reciprocal rank, so relevance and recency count equally: the newest strong
-  match comes first, and a weak recent mention does not bury a strong older one.
+  their chosen words. Strong matches (bm25 within half of the best) come first, ranked by
+  bm25 and by last activity fused by reciprocal rank, so the newest of them leads; weaker
+  matches follow by bm25 alone. A recent session that only shares a common word ("end"
+  from "front-end") therefore never jumps a strong older one, which plain fusion over all
+  matches let it do.
 - Without `query`, entries are listed newest activity first (`last_activity`, else
   `updated`). `context`, `host` and `thread` filter exactly.
 - Writes come from the Claude Code plugin's session-log job (see "Plugin and OAuth"), which

@@ -107,6 +107,55 @@ describe('session index', () => {
     expect(index.findSessions({ query: '*** ""', limit: 10 })).toEqual([])
   })
 
+  it('ranks strong matches above recent passing mentions in a realistic log', () => {
+    const index = create()
+    const entries: Array<[string, string, string, string[]]> = [
+      [
+        's_landing2',
+        '2026-11-10',
+        'Designed the front-end of the landing page: a two-column hero, the colour tokens and the type scale. Settled the front-end design system.',
+        ['front-end design', 'css', 'design tokens'],
+      ],
+      [
+        's_dashbrd2',
+        '2026-11-18',
+        'Continued the front-end design work on the dashboard layout and its cards; reworked spacing to match the design system.',
+        ['front-end design', 'dashboard'],
+      ],
+      [
+        's_backend2',
+        '2026-11-26',
+        'Fixed the back-end API pagination bug before the end of the week release.',
+        ['api', 'pagination'],
+      ],
+      [
+        's_schema22',
+        '2026-11-25',
+        'Reviewed the database schema design for the orders table.',
+        ['database', 'schema'],
+      ],
+      ['s_docker22', '2026-11-27', 'Moved the server to a rootless Docker container.', ['docker']],
+      [
+        's_oauth222',
+        '2026-11-24',
+        'Added OAuth login through Cloudflare Access; front page now redirects.',
+        ['oauth'],
+      ],
+      [
+        's_tests222',
+        '2026-11-23',
+        'Wrote tests for the checkout flow and fixed two flaky ones.',
+        ['testing'],
+      ],
+    ]
+    for (const [id, day, summary, topics] of entries) {
+      add(index, session(id, { summary, topics, lastActivity: `${day}T12:00:00Z` }))
+    }
+    const found = index.findSessions({ query: 'front-end design', limit: 10 }).map((e) => e.id)
+    expect(found.slice(0, 2)).toEqual(['s_dashbrd2', 's_landing2'])
+    expect(found).not.toContain('s_docker22')
+  })
+
   it('a recent match beats an equally relevant older one', () => {
     const index = create()
     add(

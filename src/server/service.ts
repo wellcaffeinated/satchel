@@ -449,18 +449,25 @@ export function createSatchelService(options: {
       context: args.context,
       host: args.host,
       thread: args.thread,
-      limit: SESSION_CANDIDATES_MAX,
+      limit: SESSION_CANDIDATES_MAX + 1,
     })
     if (sessions.length === 0) return 'No matching sessions in the session log.'
+    const candidates = sessions.slice(0, SESSION_CANDIDATES_MAX)
     const page = pageOf({
-      items: sessions,
+      items: candidates,
       offset: args.offset ?? 0,
       limit: args.limit ?? SESSIONS_DEFAULT_LIMIT,
       maxChars: RECALL_PAGE_MAX_CHARS,
       size: (session) => render.renderSession(session).length + 1,
     })
     const shown = page.items.map(render.renderSession)
-    return [...shown, ...pageFooter(page, 'find_sessions')].join('\n')
+    const capped =
+      sessions.length > SESSION_CANDIDATES_MAX
+        ? [
+            `More than ${SESSION_CANDIDATES_MAX} sessions match; only the first ${SESSION_CANDIDATES_MAX} are paged. Narrow with query, context, host or thread to reach the rest.`,
+          ]
+        : []
+    return [...shown, ...pageFooter(page, 'find_sessions'), ...capped].join('\n')
   }
 
   return {

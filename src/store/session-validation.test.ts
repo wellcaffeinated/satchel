@@ -52,6 +52,12 @@ describe('validateLogSession', () => {
     expect(() => validateLogSession({ ...NEW, ...change })).toThrow(name)
   })
 
+  it('stores a bare day as its midnight UTC, so it sorts among timestamps', () => {
+    expect(validateLogSession({ ...NEW, lastActivity: '2026-11-28' }).lastActivity).toBe(
+      '2026-11-28T00:00:00Z',
+    )
+  })
+
   it('refuses odd session ids, bad times and oversized fields', () => {
     expect(() => validateLogSession({ ...NEW, sessionId: '../etc' })).toThrow(/session_id/)
     expect(() => validateLogSession({ ...NEW, lastActivity: 'yesterday' })).toThrow(/ISO 8601/)
@@ -62,7 +68,7 @@ describe('validateLogSession', () => {
     expect(() => validateLogSession({ ...NEW, topics: many })).toThrow(/At most/)
   })
 
-  it('patches a stored entry: left out keeps, given replaces, [] and "" clear', () => {
+  it('patches a stored entry: left out or blank keeps, given replaces, [] clears', () => {
     const fields = validateLogSession(
       {
         sessionId: 'abc-123',
@@ -77,6 +83,7 @@ describe('validateLogSession', () => {
       sessionId: 'abc-123',
       host: 'agent',
       context: 'github.com/me/app',
+      thread: 'main',
       started: '2026-11-27T14:00:00Z',
       touched: ['src/login.ts'],
       summary: 'Login form done; next the signup page.',

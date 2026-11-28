@@ -2,6 +2,7 @@
 // what it was about. search-index.ts owns the database and the `files` table; this module
 // owns these two tables. See docs/design.md "Session log".
 import type { SQLInputValue, SQLOutputValue } from 'node:sqlite'
+import { definedOnly } from '../defined-only.ts'
 import type { SessionLog, SessionQuery } from '../types.ts'
 import { toMatchQuery } from './fts-query.ts'
 import { reciprocalRankFusion } from './rank.ts'
@@ -23,6 +24,9 @@ export const CREATE_SESSION_TABLES = `
 const SEARCH_CANDIDATES = 100
 // bm25 column weights (id, summary, topics, touched, thread): topics are chosen keywords.
 const BM25_WEIGHTS = '0, 1.0, 2.0, 0.5, 0.5'
+// bm25 scores are negative, lower is better: a match scoring at least this share of the best
+// counts as strong.
+const STRONG_MATCH_SHARE = 0.5
 const NEWEST_FIRST = 'ORDER BY coalesce(s.last_activity, s.updated) DESC, s.id'
 
 type Row = Record<string, SQLOutputValue>
@@ -72,7 +76,7 @@ function toSession(row: Row): SessionLog {
     sessionId: text(row, 'session_id'),
     host: text(row, 'host'),
     context: text(row, 'context'),
-    ...Object.fromEntries(Object.entries(optional).filter(([, value]) => value !== undefined)),
+    ...definedOnly(optional),
     ...(topics.length === 0 ? {} : { topics }),
     ...(touched.length === 0 ? {} : { touched }),
     created: text(row, 'created'),
@@ -145,30 +149,33 @@ export function createSessionIndex(db: SessionDb): SessionIndex {
       .map(toSession)
   }
 
-  /**
-   * "The latest session where we worked on X": relevance and recency count equally, fused by
-   * rank, so a strong older match and a weaker recent one both stay near the top.
-   */
-  function search(input: SessionQuery & { match: string; limit: number }): SessionLog[] {
+  /** Full-text matches, best first, each with its bm25 score (lower is better). */
+  function matches(input: SessionQuery & { match: string }) {
     const clause = filterClause(input)
-    const relevant = db
+    return db
       .all(
-        `SELECT s.* FROM sessions_fts JOIN sessions s ON s.id = sessions_fts.id
+        `SELECT s.*, bm25(sessions_fts, ${BM25_WEIGHTS}) AS score
+         FROM sessions_fts JOIN sessions s ON s.id = sessions_fts.id
          WHERE sessions_fts MATCH ? AND ${clause.sql}
-         ORDER BY bm25(sessions_fts, ${BM25_WEIGHTS}), s.id LIMIT ?`,
+         ORDER BY score, s.id LIMIT ?`,
         [input.match, ...clause.params, SEARCH_CANDIDATES],
       )
-      .map(toSession)
-    const activity = (session: SessionLog) => session.lastActivity ?? session.updated
-    const recent = relevant.toSorted(
-      (a, b) => activity(b).localeCompare(activity(a)) || a.id.localeCompare(b.id),
-    )
-    const scores = reciprocalRankFusion([relevant.map(idOf), recent.map(idOf)])
-    const byId = new Map(relevant.map((session) => [session.id, session]))
-    return [...scores.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, input.limit)
-      .flatMap(([id]) => byId.get(id) ?? [])
+      .map((row) => ({ session: toSession(row), score: Number(row.score) }))
+  }
+
+  /**
+   * "The latest session where we worked on X". Strong matches (bm25 within
+   * STRONG_MATCH_SHARE of the best) come first, ordered by relevance and recency fused by
+   * rank, so the newest of them leads; weaker matches follow by relevance alone, so a recent
+   * session that only shares a common word does not jump the strong ones.
+   */
+  function search(input: SessionQuery & { match: string; limit: number }): SessionLog[] {
+    const found = matches(input)
+    const best = found[0]?.score ?? 0
+    const isStrong = (entry: { score: number }) => entry.score <= best * STRONG_MATCH_SHARE
+    const strong = found.filter(isStrong).map((entry) => entry.session)
+    const weak = found.filter((entry) => !isStrong(entry)).map((entry) => entry.session)
+    return [...byRelevanceAndRecency(strong), ...weak].slice(0, input.limit)
   }
 
   function find(input: SessionQuery & { limit: number }): SessionLog[] {
@@ -195,4 +202,20 @@ export function createSessionIndex(db: SessionDb): SessionIndex {
 
 function idOf(session: SessionLog): string {
   return session.id
+}
+
+function activity(session: SessionLog): string {
+  return session.lastActivity ?? session.updated
+}
+
+/** Sessions already in relevance order, re-ranked with recency counting as much. */
+function byRelevanceAndRecency(relevant: SessionLog[]): SessionLog[] {
+  const recent = relevant.toSorted(
+    (a, b) => activity(b).localeCompare(activity(a)) || a.id.localeCompare(b.id),
+  )
+  const scores = reciprocalRankFusion([relevant.map(idOf), recent.map(idOf)])
+  const byId = new Map(relevant.map((session) => [session.id, session]))
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .flatMap(([id]) => byId.get(id) ?? [])
 }

@@ -334,6 +334,32 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
     )
   })
 
+  it('find_sessions says when more sessions match than it pages through', async () => {
+    const sessions = harness().store.sessions
+    const added = Array.from({ length: 101 }, (_, index) => `bulk-${era}-${index}`)
+    for (const sessionId of added) {
+      sessions.set(sessionId, {
+        id: `s_${sessionId}`,
+        sessionId,
+        host: 'agent',
+        context: `bulk-${era}`,
+        created: '2026-11-12T18:04:00Z',
+        updated: '2026-11-12T18:04:00Z',
+        source: 'seed',
+        summary: 'Bulk entry.',
+      })
+    }
+    const text = textOf(
+      await client().callTool({
+        name: 'find_sessions',
+        arguments: { context: `bulk-${era}`, limit: 1 },
+      }),
+    )
+    expect(text).toContain('Showing 1–1 of 100. Next page: call find_sessions')
+    expect(text).toContain('More than 100 sessions match')
+    for (const sessionId of added) sessions.delete(sessionId)
+  })
+
   it('log_session without the fields of a new entry is an error; find_sessions says when none match', async () => {
     const missing = await client().callTool({
       name: 'log_session',

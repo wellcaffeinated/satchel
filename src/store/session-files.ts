@@ -1,4 +1,6 @@
 // Session log entry files: `sessions/<context>/<session id>.md`. See docs/design.md.
+
+import { definedOnly } from '../defined-only.ts'
 import type { SessionLog } from '../types.ts'
 import {
   optionalString,
@@ -36,15 +38,6 @@ function optionalFields(data: Record<string, unknown>) {
     touched: optionalStringList(data, 'touched'),
   }
   return definedOnly(fields)
-}
-
-type DefinedOnly<T> = { [K in keyof T]?: Exclude<T[K], undefined> }
-
-/** The entries that are set, so absent fields stay absent rather than `undefined`. */
-function definedOnly<T extends object>(value: T): DefinedOnly<T> {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entry]) => entry !== undefined),
-  ) as DefinedOnly<T>
 }
 
 export function parseSession(raw: string): SessionLog {
