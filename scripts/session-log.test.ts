@@ -117,7 +117,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       SATCHEL_URL: 'http://satchel.test',
       SATCHEL_SESSION_LOG_STATE: sandbox.state,
       SATCHEL_SESSION_LOG_CLAUDE: join(sandbox.fake, 'claude'),
-      SATCHEL_SESSION_LOG_MIN_CHARS: '10',
+      SATCHEL_SESSION_LOG_MIN_BYTES: '10',
       SATCHEL_SESSION_LOG_GRACE: '0',
       CLAUDE_CONFIG_DIR: sandbox.claudeDir,
       CLAUDE_PLUGIN_DATA: join(sandbox.root, 'plugin-data'),
@@ -206,12 +206,26 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
 
     it('keeps the start and the end of a long transcript, saying how much it left out', () => {
       const trimmed = runScript('session-log-trim.sh', [FIXTURE], {
-        SATCHEL_SESSION_LOG_MAX_CHARS: '200',
+        SATCHEL_SESSION_LOG_MAX_BYTES: '200',
       })
       expect(trimmed.startsWith('USER: Redesign')).toBe(true)
-      expect(trimmed).toMatch(/\[\.\.\. \d+ characters left out \.\.\.\]/)
+      expect(trimmed).toMatch(/\[\.\.\. about \d+ bytes left out \.\.\.\]/)
       expect(trimmed.trimEnd().endsWith('Review done: no problems found.')).toBe(true)
       expect(trimmed.length).toBeLessThan(300)
+    })
+
+    it('never splits a UTF-8 character when it cuts', () => {
+      const accented = join(sandbox.root, 'accented.jsonl')
+      const line = (text: string) =>
+        `${JSON.stringify({ type: 'user', message: { content: text } })}\n`
+      writeFileSync(accented, line('é'.repeat(300)) + line('ü'.repeat(300)))
+      for (const max of ['101', '150', '201']) {
+        const bytes = execFileSync('sh', [join(SCRIPTS, 'session-log-trim.sh'), accented], {
+          env: env({ SATCHEL_SESSION_LOG_MAX_BYTES: max }),
+        })
+        expect(bytes.toString('utf8')).not.toContain('\uFFFD')
+        expect(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).toContain('bytes left out')
+      }
     })
 
     it('names at most twelve tools in a row', () => {
@@ -262,6 +276,12 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(args).toContain('--permission-mode dontAsk')
       expect(args).toContain('mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session')
       expect(read(fakeFile('job-env-1.txt')).trim()).toBe('1')
+      for (const tool of ['memorize', 'forget', 'save_reference', 'checkpoint']) {
+        expect(args).toContain(`mcp__satchel__${tool} mcp__plugin_satchel_satchel__${tool}`)
+      }
+      expect(args).toMatch(/--disallowedTools mcp__satchel__memorize/)
+      // The prompt is a copy of the transcript; it is not kept.
+      expect(existsSync(sessionState('prompt.txt'))).toBe(false)
     })
 
     it('sends only what is new next time, with the summary written before', () => {
@@ -298,7 +318,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
 
     it('waits while a session is too short to be worth logging', () => {
       runScript('session-log-job.sh', [transcriptPath(), '0'], {
-        SATCHEL_SESSION_LOG_MIN_CHARS: '100000',
+        SATCHEL_SESSION_LOG_MIN_BYTES: '100000',
       })
       expect(read(fakeFile('count'))).toBe('')
       expect(existsSync(sessionState('position'))).toBe(false)
@@ -343,6 +363,87 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       await Promise.all([first, second])
       expect(calls()).toHaveLength(1)
       expect(read(join(sandbox.state, 'job.log'))).toMatch(/nothing new/)
+    })
+  })
+
+  describe('the job under strain', () => {
+    const log = () => read(join(sandbox.state, 'job.log'))
+    const holdLock = (pid?: number) => {
+      mkdirSync(sessionState('lock'), { recursive: true })
+      if (pid !== undefined) writeFileSync(sessionState('lock/pid'), `${pid}\n`)
+    }
+    const DEAD_PID = 2 ** 22 + 12345
+
+    it('lines written during the grace period after a turn do not cancel the job', async () => {
+      const job = startJob(2, { SATCHEL_SESSION_LOG_GRACE: '1' })
+      await delay(300)
+      appendFileSync(transcriptPath(), '{"type":"system","subtype":"stop_hook_summary"}\n')
+      await job
+      expect(calls()).toHaveLength(1)
+    })
+
+    it('gives up, leaving the lock alone, when a live run holds it past the lock wait', () => {
+      holdLock(process.pid)
+      runScript('session-log-job.sh', [transcriptPath(), '0'], {
+        SATCHEL_SESSION_LOG_LOCK_WAIT: '1',
+      })
+      expect(calls()).toHaveLength(0)
+      expect(log()).toMatch(/another run held the lock too long/)
+      expect(read(sessionState('lock/pid')).trim()).toBe(`${process.pid}`)
+    })
+
+    it('takes over a lock whose job died', () => {
+      holdLock(DEAD_PID)
+      runScript('session-log-job.sh', [transcriptPath(), '0'], {
+        SATCHEL_SESSION_LOG_LOCK_WAIT: '5',
+      })
+      expect(calls()).toHaveLength(1)
+      expect(log()).toMatch(/removing a stale lock/)
+      expect(existsSync(sessionState('lock'))).toBe(false)
+    })
+
+    it('treats a lock without a pid as held for a few seconds, then as left behind', () => {
+      holdLock()
+      runScript('session-log-job.sh', [transcriptPath(), '0'], {
+        SATCHEL_SESSION_LOG_LOCK_WAIT: '2',
+      })
+      expect(calls()).toHaveLength(0)
+      expect(existsSync(sessionState('lock'))).toBe(true)
+      runScript('session-log-job.sh', [transcriptPath(), '0'], {
+        SATCHEL_SESSION_LOG_LOCK_WAIT: '10',
+      })
+      expect(calls()).toHaveLength(1)
+    }, 20_000)
+
+    it('on SIGTERM releases the lock and stops, without moving its position', async () => {
+      const job = startJob(0, { FAKE_CLAUDE_SLEEP: '1' })
+      await waitFor(() => existsSync(sessionState('lock/pid')))
+      running.at(-1)?.kill('SIGTERM')
+      expect(await job).toBe(1)
+      expect(existsSync(sessionState('lock'))).toBe(false)
+      expect(existsSync(sessionState('position'))).toBe(false)
+    })
+
+    it('stops a summary run that takes longer than SATCHEL_SESSION_LOG_TIMEOUT', () => {
+      const started = Date.now()
+      expect(() =>
+        runScript('session-log-job.sh', [transcriptPath(), '0'], {
+          SATCHEL_SESSION_LOG_TIMEOUT: '1',
+          FAKE_CLAUDE_SLEEP: '5',
+        }),
+      ).toThrow()
+      expect(Date.now() - started).toBeLessThan(4000)
+      expect(log()).toMatch(/summary run timed out after 1 s/)
+      expect(existsSync(sessionState('position'))).toBe(false)
+      expect(existsSync(sessionState('lock'))).toBe(false)
+    })
+
+    it('works from a plugin directory whose path has a quote and a space in it', () => {
+      const odd = join(sandbox.root, "it's scripts")
+      execFileSync('cp', ['-R', SCRIPTS, odd])
+      execFileSync('sh', [join(odd, 'session-log-job.sh'), transcriptPath(), '0'], { env: env() })
+      expect(calls()).toHaveLength(1)
+      expect(calls()[0]).toMatchObject({ session_id: SESSION, host: HOST })
     })
   })
 
@@ -411,6 +512,16 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
           job,
         ),
       ).toBe('')
+      expect(
+        runHook(
+          'labels-seen.sh',
+          {
+            tool_name: 'mcp__satchel__brief',
+            tool_response: [{ type: 'text', text: 'Tags: code (1)' }],
+          },
+          job,
+        ),
+      ).toBe('')
       await delay(500)
       expect(read(fakeFile('count'))).toBe('')
       expect(existsSync(join(sandbox.root, 'plugin-data'))).toBe(false)
@@ -446,6 +557,29 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       runScript('session-log-sweep.sh', [], { SATCHEL_SESSION_LOG_IDLE: `${60 * 10}` })
       expect(calls().map((call) => call.session_id)).toEqual(['bbbb-pending'])
       expect(runScript('session-log-sweep.sh', ['--dry-run'])).toBe('')
+    })
+
+    it('skips a session found too short until it grows, without spending --limit on it', () => {
+      const long = writeTranscript(sandbox, join(projectDir(), 'aaaa-long.jsonl'))
+      const short = join(projectDir(), 'bbbb-short.jsonl')
+      writeFileSync(short, userLine('hi', '2026-11-20T10:00:00Z'))
+      ageMinutes(long, 40)
+      ageMinutes(short, 30)
+      const quiet = { SATCHEL_SESSION_LOG_IDLE: `${60 * 10}`, SATCHEL_SESSION_LOG_MIN_BYTES: '100' }
+      expect(runScript('session-log-sweep.sh', ['--limit', '1'], quiet)).toBe(`logging ${short}\n`)
+      expect(read(join(sandbox.state, 'bbbb-short', 'short')).trim()).toBe('1')
+      expect(calls()).toHaveLength(0)
+      expect(runScript('session-log-sweep.sh', ['--limit', '1'], quiet)).toBe(`logging ${long}\n`)
+      expect(calls().map((call) => call.session_id)).toEqual(['aaaa-long'])
+    })
+
+    it('drops state not touched for a month', () => {
+      const old = join(sandbox.state, 'old-session')
+      mkdirSync(old, { recursive: true })
+      writeFileSync(join(old, 'position'), '3\n')
+      ageMinutes(old, 60 * 24 * 40)
+      runScript('session-log-sweep.sh', [])
+      expect(existsSync(old)).toBe(false)
     })
 
     it('refuses to run when the session log is off, and on unknown arguments', () => {

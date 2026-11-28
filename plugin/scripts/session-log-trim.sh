@@ -1,9 +1,11 @@
 #!/bin/sh
 # Prints the part of a Claude Code transcript a session-log summary needs: lines skip+1 to
 # skip+take (all after skip when take is empty) through session-log-trim.jq, with each run
-# of tool calls merged into one line and the whole cut to SATCHEL_SESSION_LOG_MAX_CHARS
-# (the start and the end are kept). Needs jq.
+# of tool calls merged into one line and the whole cut to SATCHEL_SESSION_LOG_MAX_BYTES
+# (the start and the end are kept, never splitting a UTF-8 character). Needs jq.
 #   session-log-trim.sh <transcript> [skip] [take]
+
+# shellcheck source-path=SCRIPTDIR
 
 dir_of_this_script=$(dirname "$0")
 # shellcheck source=session-log-lib.sh
@@ -44,9 +46,19 @@ merge_tool_runs() {
   '
 }
 
+# Drops the bytes of a character that a byte-count cut split in two.
+whole_characters() {
+  if command -v iconv >/dev/null 2>&1; then
+    # iconv -c drops the invalid bytes and then exits 1 for them; that is the point here.
+    iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
+  else
+    cat
+  fi
+}
+
 # Keeps the first and last parts of a long text, with a marker saying how much was dropped.
 cut_to_size() {
-  max=$(satchel_number "${SATCHEL_SESSION_LOG_MAX_CHARS:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MAX_CHARS")
+  max=$(satchel_number "${SATCHEL_SESSION_LOG_MAX_BYTES:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MAX_BYTES")
   text=$(cat)
   size=$(printf '%s' "$text" | wc -c | tr -d ' ')
   if [ "$size" -le "$max" ]; then
@@ -55,9 +67,9 @@ cut_to_size() {
   fi
   head_chars=$((max * HEAD_SHARE_PERCENT / 100))
   tail_chars=$((max - head_chars))
-  printf '%s' "$text" | head -c "$head_chars"
-  printf '\n[... %s characters left out ...]\n' "$((size - max))"
-  printf '%s\n' "$text" | tail -c "$tail_chars"
+  printf '%s' "$text" | head -c "$head_chars" | whole_characters
+  printf '\n[... about %s bytes left out ...]\n' "$((size - max))"
+  printf '%s\n' "$text" | tail -c "$tail_chars" | whole_characters
 }
 
 [ -f "$transcript" ] || exit 1

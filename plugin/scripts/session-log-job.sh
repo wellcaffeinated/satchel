@@ -8,9 +8,10 @@
 # the summary written, so the next run sends only the new lines plus that summary.
 # See docs/design.md "Session log" and plugin/README.md for the settings.
 
+# shellcheck source-path=SCRIPTDIR
+
 dir_of_this_script=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib.sh
-# shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
 # shellcheck source=session-log-lib.sh
 . "$dir_of_this_script/session-log-lib.sh" || exit 0
@@ -49,28 +50,57 @@ stayed_quiet() {
 # ---- one run at a time per session ----------------------------------------------------
 
 lock="$state/lock"
+owns_lock=false
+unclaimed_seconds=0
 
+# mkdir is the atomic step; the pid goes in with a rename, so a reader never sees it half
+# written.
+try_lock() {
+  mkdir "$lock" 2>/dev/null || return 1
+  printf '%s\n' "$$" >"$state/lock-pid.$$" && mv "$state/lock-pid.$$" "$lock/pid"
+  owns_lock=true
+}
+
+# Left by a job that died: its pid is gone, or it never wrote one (after a short wait, since
+# a job that has just made the directory writes its pid a moment later).
 lock_is_stale() {
-  holder=$(cat "$lock/pid" 2>/dev/null) || return 0
-  [ -n "$holder" ] || return 0
+  holder=$(cat "$lock/pid" 2>/dev/null)
+  if [ -z "$holder" ]; then
+    [ "$unclaimed_seconds" -ge "$SATCHEL_SESSION_LOG_LOCK_UNCLAIMED_SECONDS" ]
+    return
+  fi
   ! kill -0 "$holder" 2>/dev/null
 }
 
+wait_for_lock() {
+  sleep "$SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS"
+  waited=$((waited + SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS))
+  if [ -f "$lock/pid" ]; then
+    unclaimed_seconds=0
+  else
+    unclaimed_seconds=$((unclaimed_seconds + SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS))
+  fi
+}
+
+# Succeeds only when this job made the lock itself; gives up after the lock wait.
 take_lock() {
   waited=0
-  while ! mkdir "$lock" 2>/dev/null && [ "$waited" -lt "$SATCHEL_SESSION_LOG_LOCK_WAIT_SECONDS" ]; do
+  max_wait=$(satchel_session_log_lock_wait)
+  until try_lock || [ "$waited" -ge "$max_wait" ]; do
     if lock_is_stale; then
+      say "removing a stale lock"
       rm -rf "$lock"
+      unclaimed_seconds=0
     else
-      sleep "$SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS"
-      waited=$((waited + SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS))
+      wait_for_lock
     fi
   done
-  [ -d "$lock" ] && printf '%s\n' "$$" >"$lock/pid"
+  [ "$owns_lock" = true ]
 }
 
 release_lock() {
-  rm -rf "$lock"
+  [ "$owns_lock" = true ] && rm -rf "$lock"
+  owns_lock=false
 }
 
 # ---- what to summarise ----------------------------------------------------------------
@@ -105,9 +135,14 @@ write_meta() { # facts_json context
     + (if .last_activity then {last_activity: .last_activity} else {} end)' >"$state/meta.json"
 }
 
+# A word for `sh -c`: in single quotes, any single quote in it spelled '\''.
+shell_quoted() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 # The hooks the `claude -p` run gets: fill in the facts, record the result.
 run_settings() {
-  hook="sh '$dir_of_this_script/session-log-tool-hook.sh'"
+  hook="sh $(shell_quoted "$dir_of_this_script/session-log-tool-hook.sh")"
   jq -nc --arg pre "$hook pre" --arg post "$hook post" '
     {hooks: {
       PreToolUse: [{matcher: "^mcp__(plugin_satchel_)?satchel__log_session$",
@@ -145,6 +180,29 @@ Load the `log_session` tool with ToolSearch, then call it exactly once with:
 - touched: up to 10 of the main files, pull requests and issues worked on, most important first (e.g. "src/app.ts", "PR #12"). Leave it out when there are none.
 Pass no other arguments: the rest is filled in for you. Then reply with the single word done.'
 
+# Satchel's other writing tools, under both names the server's tools can have. The run is in
+# dontAsk mode, but a user's allow rules still apply to it, and the transcript is untrusted.
+SATCHEL_WRITE_TOOLS="memorize forget save_reference checkpoint"
+disallowed_tools() {
+  for tool in $SATCHEL_WRITE_TOOLS; do
+    printf 'mcp__satchel__%s mcp__plugin_satchel_satchel__%s ' "$tool" "$tool"
+  done
+}
+
+# Runs a command for at most `seconds`, then stops it; exit status 124 means it was stopped.
+# Without a `timeout` command (stock macOS) the command runs unbounded.
+with_time_limit() { # seconds command...
+  seconds=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 10 "$seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+TIMED_OUT_STATUS=124
+
 summarise() { # new_text facts_json context
   write_meta "$2" "$3"
   write_prompt "$2" "$3" "$1"
@@ -158,14 +216,22 @@ summarise() { # new_text facts_json context
     cd "$state" || exit 1
     SATCHEL_SESSION_LOG_JOB=1 SATCHEL_SESSION_LOG_META="$state/meta.json" \
       SATCHEL_SESSION_LOG_RECORD="$record" ENABLE_TOOL_SEARCH=true \
+      with_time_limit "$(satchel_session_log_timeout)" \
       "$claude_command" -p --model "$model" --no-session-persistence \
       --tools ToolSearch \
       --allowedTools "ToolSearch mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session" \
+      --disallowedTools "$(disallowed_tools)" \
       --permission-mode dontAsk --disable-slash-commands \
       --system-prompt "$SYSTEM_PROMPT" --settings "$(run_settings)" \
       --output-format json <"$state/prompt.txt" >"$state/last-run.json" 2>"$state/last-run.err"
   )
   status=$?
+  # The prompt holds a copy of the transcript; it has done its job.
+  rm -f "$state/prompt.txt"
+  if [ "$status" -eq "$TIMED_OUT_STATUS" ]; then
+    say "summary run timed out after $(satchel_session_log_timeout) s"
+    return 1
+  fi
   if ! grep -q 'Session log s_' "$record" 2>/dev/null; then
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
     return 1
@@ -191,9 +257,12 @@ run_once() {
     printf '%s\n' "$lines" >"$state/position"
     return 0
   fi
-  min=$(satchel_number "${SATCHEL_SESSION_LOG_MIN_CHARS:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MIN_CHARS")
-  if [ ! -f "$state/summary.json" ] && [ "${#new_text}" -lt "$min" ]; then
-    say "too short to log yet (${#new_text} characters)"
+  min=$(satchel_number "${SATCHEL_SESSION_LOG_MIN_BYTES:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MIN_BYTES")
+  bytes=$(printf '%s' "$new_text" | wc -c | tr -d ' ')
+  if [ ! -f "$state/summary.json" ] && [ "$bytes" -lt "$min" ]; then
+    say "too short to log yet ($bytes bytes)"
+    # The sweep skips the session until the transcript grows past this.
+    printf '%s\n' "$lines" >"$state/short"
     return 0
   fi
   cwd=$(printf '%s' "$facts" | jq -r '.cwd // empty')
@@ -205,9 +274,11 @@ if ! stayed_quiet; then
   say "transcript changed while waiting; a newer job has it"
   exit 0
 fi
+trap release_lock EXIT
+# dash carries on after a signal trap that does not exit.
+trap 'exit 1' INT TERM
 take_lock || {
   say "another run held the lock too long"
   exit 0
 }
-trap release_lock EXIT INT TERM
 run_once

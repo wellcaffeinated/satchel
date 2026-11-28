@@ -3,9 +3,10 @@
 # exits (SessionEnd hooks get about 1.5 seconds). No network: the job summarises the
 # transcript with `claude -p`, which calls `log_session` over Claude Code's MCP connection.
 
+# shellcheck source-path=SCRIPTDIR
+
 dir_of_this_script=$(dirname "$0")
 # shellcheck source=lib.sh
-# shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
 # shellcheck source=session-log-lib.sh
 . "$dir_of_this_script/session-log-lib.sh" || exit 0

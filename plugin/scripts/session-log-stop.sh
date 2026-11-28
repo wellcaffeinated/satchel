@@ -3,9 +3,10 @@
 # 10 minutes by default). A job quits when the transcript changed while it waited, so only the
 # job after the last turn before a quiet spell summarises. Returns at once; no network.
 
+# shellcheck source-path=SCRIPTDIR
+
 dir_of_this_script=$(dirname "$0")
 # shellcheck source=lib.sh
-# shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
 # shellcheck source=session-log-lib.sh
 . "$dir_of_this_script/session-log-lib.sh" || exit 0

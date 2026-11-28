@@ -66,25 +66,37 @@ session id, machine, context, branch, transcript path and times.
   summarised line to the user's prompts, the assistant's text and the names of the tools it
   called (tool output and thinking are dropped), then runs `claude -p` with
   `SATCHEL_SESSION_LOG_MODEL` (`claude-haiku-5-5`), a short system prompt and the previous
-  summary. That run can use only ToolSearch and `log_session` (`--permission-mode dontAsk`
-  denies everything else), saves no transcript of its own (`--no-session-persistence`) and
+  summary. That run is meant to use only ToolSearch and `log_session`:
+  `--permission-mode dontAsk` denies every tool that is not allowed, and Satchel's other
+  writing tools (`memorize`, `forget`, `save_reference`, `checkpoint`) are disallowed
+  outright. It is stopped after `SATCHEL_SESSION_LOG_TIMEOUT` (300 seconds; needs the
+  `timeout` command, which stock macOS lacks). It saves no transcript of its own
+  (`--no-session-persistence`) and
   has `SATCHEL_SESSION_LOG_JOB=1` set, which makes every Satchel hook do nothing. Its own
   hooks (`scripts/session-log-tool-hook.sh`, passed with `--settings`) fill the session's
   facts into the call, so ids and paths are exact whatever the model writes, and record the
-  result. Only then does the job move its position forward.
+  result. Only then does the job move its position forward. One run per session at a time:
+  a later job waits for the lock up to `SATCHEL_SESSION_LOG_LOCK_WAIT` (600 seconds), then
+  gives up.
+- **Your permission rules apply to the job.** dontAsk still honours `permissions.allow`
+  rules in your settings and PreToolUse hooks that approve calls. The transcript it reads is
+  untrusted text, so a broad allow rule (`mcp__*`, or another server's write tools) lets an
+  instruction planted in a transcript reach those tools. Keep allow rules narrow.
 - Subagent transcripts are skipped, and so is a session whose trimmed transcript is shorter
-  than `SATCHEL_SESSION_LOG_MIN_CHARS` (1,500) until it grows.
+  than `SATCHEL_SESSION_LOG_MIN_BYTES` (1,500) until it grows.
 - It uses Claude Code's own login and MCP connection: no network calls from the hooks, and
   no credential of its own. It needs `jq` and `claude` on the `PATH`.
 
 State lives under `$XDG_STATE_HOME/satchel-plugin/session-log/` (default
 `~/.local/state/...`), one directory per session: `position` (transcript lines summarised),
-`summary.json`, the last prompt and run output (`last-run.json` has the cost), and a shared
-`job.log`. Not under `CLAUDE_PLUGIN_DATA`, because the sweep runs outside Claude Code.
+`summary.json`, the last run's output (`last-run.json` has the cost; the prompt, a copy of
+the trimmed transcript, is deleted after each run), and a shared `job.log`. The sweep drops
+state not touched for 30 days and keeps `job.log` under about 1 MB. Not under `CLAUDE_PLUGIN_DATA`, because the sweep runs outside Claude Code.
 
 **Sweep** (fallback for jobs that failed): `scripts/session-log-sweep.sh [--days 2] [--limit 20]
 [--dry-run]` logs every main transcript modified in the last days, quiet for
-`SATCHEL_SESSION_LOG_IDLE`, that has lines past its last summary. Run it from cron with the
+`SATCHEL_SESSION_LOG_IDLE`, that has lines past its last summary (and past where the job
+last found it too short). Run it from cron with the
 environment Claude Code has (at least `SATCHEL_URL` and `PATH`), e.g. hourly:
 
 ```
@@ -96,8 +108,10 @@ environment Claude Code has (at least `SATCHEL_URL` and `PATH`), e.g. hourly:
 | `SATCHEL_SESSION_LOG` | on | `off` turns the session log off |
 | `SATCHEL_SESSION_LOG_IDLE` | `600` | Seconds a session must be quiet before it is logged |
 | `SATCHEL_SESSION_LOG_MODEL` | `claude-haiku-5-5` | Model of the summary run |
-| `SATCHEL_SESSION_LOG_MIN_CHARS` | `1500` | A session shorter than this (trimmed) is not logged yet |
-| `SATCHEL_SESSION_LOG_MAX_CHARS` | `60000` | The trimmed text sent is cut to this, keeping its start and end |
+| `SATCHEL_SESSION_LOG_MIN_BYTES` | `1500` | A session shorter than this (trimmed) is not logged yet |
+| `SATCHEL_SESSION_LOG_MAX_BYTES` | `60000` | The trimmed text sent is cut to this, keeping its start and end |
+| `SATCHEL_SESSION_LOG_TIMEOUT` | `300` | Seconds the summary run may take |
+| `SATCHEL_SESSION_LOG_LOCK_WAIT` | `600` | Seconds a job waits for another run of the same session |
 | `SATCHEL_SESSION_LOG_CLAUDE` | `claude` | The command run as `claude -p` (tests use a fake) |
 | `SATCHEL_SESSION_LOG_STATE` | see above | Where the job keeps its state |
 

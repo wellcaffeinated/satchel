@@ -1,16 +1,20 @@
 #!/bin/sh
-# The defaults below are read by the scripts that source this file.
-# shellcheck disable=SC2034
 # Shared by the session-log hooks, job and sweep. Sourced after lib.sh, never run.
 # See docs/design.md "Session log" and plugin/README.md for the settings.
+# The defaults below are read by the scripts that source this file.
+# shellcheck disable=SC2034
 
 SATCHEL_SESSION_LOG_DEFAULT_IDLE=$((60 * 10))
 SATCHEL_SESSION_LOG_DEFAULT_GRACE=30
 SATCHEL_SESSION_LOG_DEFAULT_MODEL=claude-haiku-5-5
-SATCHEL_SESSION_LOG_DEFAULT_MIN_CHARS=1500
-SATCHEL_SESSION_LOG_DEFAULT_MAX_CHARS=60000
-SATCHEL_SESSION_LOG_LOCK_WAIT_SECONDS=$((60 * 10))
-SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS=2
+SATCHEL_SESSION_LOG_DEFAULT_MIN_BYTES=1500
+SATCHEL_SESSION_LOG_DEFAULT_MAX_BYTES=60000
+SATCHEL_SESSION_LOG_DEFAULT_TIMEOUT=$((60 * 5))
+SATCHEL_SESSION_LOG_DEFAULT_LOCK_WAIT=$((60 * 10))
+SATCHEL_SESSION_LOG_LOCK_POLL_SECONDS=1
+# A lock directory without a pid file is being taken right now; only after this long is it
+# treated as left behind by a job that died between mkdir and writing its pid.
+SATCHEL_SESSION_LOG_LOCK_UNCLAIMED_SECONDS=4
 
 # A whole number from the environment, else the default.
 satchel_number() { # value default
@@ -28,6 +32,16 @@ satchel_session_log_idle() {
 # watching the transcript only after this many seconds.
 satchel_session_log_grace() {
   satchel_number "${SATCHEL_SESSION_LOG_GRACE:-}" "$SATCHEL_SESSION_LOG_DEFAULT_GRACE"
+}
+
+# How long the `claude -p` run may take before it is stopped.
+satchel_session_log_timeout() {
+  satchel_number "${SATCHEL_SESSION_LOG_TIMEOUT:-}" "$SATCHEL_SESSION_LOG_DEFAULT_TIMEOUT"
+}
+
+# How long a job waits for another run of the same session to finish.
+satchel_session_log_lock_wait() {
+  satchel_number "${SATCHEL_SESSION_LOG_LOCK_WAIT:-}" "$SATCHEL_SESSION_LOG_DEFAULT_LOCK_WAIT"
 }
 
 satchel_session_log_claude() {
