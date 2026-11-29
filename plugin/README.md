@@ -26,7 +26,7 @@ Connects Claude Code to a Satchel memory server so the agent uses it without bei
 - **SubagentStart hook**: tells each subagent Satchel is available and where it is working.
 - **PostToolUse hook** on `git commit`: asks the agent to record a hash-only checkpoint
   (`context`, `thread`, `commit`, no summary), once per new commit.
-- **Session log** (Stop and SessionEnd hooks): records what each session was for, so a later
+- **Session log** (Stop, SessionEnd and SessionStart hooks): records what each session was for, so a later
   session can find it with `find_sessions` before reading any transcript. See "Session log"
   below.
 - **Skill** `satchel`: when to `recall`, `memorize`, `save_reference` and `checkpoint`.
@@ -60,6 +60,8 @@ session id, machine, context, branch, transcript path and times.
 - **Stop hook**: after every turn it starts the job with a delay (`SATCHEL_SESSION_LOG_IDLE`,
   600 seconds). When the delay ends the job quits if the transcript changed meanwhile, so
   only the job after the last turn before a quiet spell runs.
+- **SessionStart hook**: also starts the sweep (below), detached, at most once an hour per
+  machine. It makes no network call and returns at once.
 - **SessionEnd hook**: starts the job at once. Both hooks start it fully detached
   (`setsid nohup`) and return immediately.
 - **The job** (`scripts/session-log-job.sh`) trims the part of the transcript after the last
@@ -75,7 +77,8 @@ session id, machine, context, branch, transcript path and times.
   has `SATCHEL_SESSION_LOG_JOB=1` set, which makes every Satchel hook do nothing. Its own
   hooks (`scripts/session-log-tool-hook.sh`, passed with `--settings`) fill the session's
   facts into the call, so ids and paths are exact whatever the model writes, and record the
-  result. Only then does the job move its position forward. One run per session at a time:
+  result. Only then does the job move its position forward; a failed run leaves it where it
+  was, and the sweep retries it (see below). One run per session at a time:
   a later job waits for the lock up to `SATCHEL_SESSION_LOG_LOCK_WAIT` (600 seconds), then
   gives up.
 - **Your permission rules apply to the job.** dontAsk still honours `permissions.allow`
@@ -89,23 +92,37 @@ session id, machine, context, branch, transcript path and times.
 
 State lives under `$XDG_STATE_HOME/satchel-plugin/session-log/` (default
 `~/.local/state/...`), one directory per session: `position` (transcript lines summarised),
-`summary.json`, the last run's output (`last-run.json` has the cost; the prompt, a copy of
-the trimmed transcript, is deleted after each run), and a shared `job.log`. The sweep drops
+`summary.json`, `retry-after` and `failures` after a failed run, the last run's output (`last-run.json` has the cost; the prompt, a copy of
+the trimmed transcript, is deleted after each run), and `sweep-last` and a shared `job.log`. The sweep drops
 state not touched for 30 days and keeps `job.log` under about 1 MB. Not under `CLAUDE_PLUGIN_DATA`, because the sweep runs outside Claude Code.
 
-**Sweep** (fallback for jobs that failed): `scripts/session-log-sweep.sh [--days 2] [--limit 20]
-[--dry-run]` logs every main transcript modified in the last days, quiet for
-`SATCHEL_SESSION_LOG_IDLE`, that has lines past its last summary (and past where the job
-last found it too short). Run it from cron with the
-environment Claude Code has (at least `SATCHEL_URL` and `PATH`), e.g. hourly:
+**Sweep** (catches up on jobs that failed or never ran, such as sessions from before the
+plugin had a Stop hook): `scripts/session-log-sweep.sh [--days 2] [--limit 20] [--dry-run]`
+logs every main transcript modified in the last days, quiet for `SATCHEL_SESSION_LOG_IDLE`,
+that has lines past its last summary (and past where the job last found it too short).
+`--dry-run` lists them and writes nothing. No cron is needed: every SessionStart starts it
+detached, and a timestamp file `sweep-last` in the state folder (taken atomically, so
+sessions starting together run one sweep) holds that to once per `SATCHEL_SESSION_LOG_SWEEP`
+seconds (3600). `SATCHEL_SESSION_LOG_SWEEP=off` turns the automatic sweep off; you can still
+run the script by hand or from cron. It never runs inside the summary run, or when the
+session log is off.
 
-```
-0 * * * * SATCHEL_URL=https://satchel.example.com sh ~/.claude/plugins/cache/<...>/scripts/session-log-sweep.sh
-```
+A failed run is retried by the sweep, not hammered:
+
+- **Usage or rate limit** (the run returns an API 429): the job records `retry-after` in the
+  session's state, the moment the limit lifts when its message says it ("resets 9pm
+  (America/Toronto)"; reading it needs GNU `date`), else an hour from now. The sweep skips
+  the session until then and stops at the first limit it hits, since every later run would
+  hit it too. Limits do not count as failures.
+- **Any other failure** (including a timeout): `retry-after` is an hour after the first,
+  two after the second, and so on. After `SATCHEL_SESSION_LOG_MAX_FAILURES` (5) in a row the
+  sweep leaves the session alone until its transcript grows.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `SATCHEL_SESSION_LOG` | on | `off` turns the session log off |
+| `SATCHEL_SESSION_LOG_SWEEP` | `3600` | Seconds between the sweeps SessionStart starts; `off` or `0` turns them off |
+| `SATCHEL_SESSION_LOG_MAX_FAILURES` | `5` | Failed runs in a row before the sweep stops retrying a session until it grows |
 | `SATCHEL_SESSION_LOG_IDLE` | `600` | Seconds a session must be quiet before it is logged |
 | `SATCHEL_SESSION_LOG_MODEL` | `claude-haiku-5-5` | Model of the summary run |
 | `SATCHEL_SESSION_LOG_MIN_BYTES` | `1500` | A session shorter than this (trimmed) is not logged yet |

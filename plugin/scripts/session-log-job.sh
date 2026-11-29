@@ -202,6 +202,63 @@ with_time_limit() { # seconds command...
 }
 
 TIMED_OUT_STATUS=124
+# What the job exits with when the summary run hit a usage limit; the sweep stops on it, since
+# every run after it would hit the same limit.
+USAGE_LIMIT_STATUS=3
+
+# ---- failures: when to try again -------------------------------------------------------
+
+# The summary run reports a usage or rate limit as an API error 429 in its JSON result.
+hit_usage_limit() {
+  jq -e '.is_error == true and (.api_error_status == 429 or .api_error == "usage_limit_reached")' \
+    "$state/last-run.json" >/dev/null 2>&1
+}
+
+# The limit's message names when it lifts: "resets 9pm (America/Toronto)". Prints that moment
+# as epoch seconds, or nothing when the message does not say it that way or `date` cannot
+# convert it (only GNU date takes -d).
+limit_reset_epoch() {
+  stated=$(jq -r '.result // empty' "$state/last-run.json" 2>/dev/null | sed -n \
+    's/.*resets \([0-9]\{1,2\}\(:[0-9][0-9]\)\{0,1\} \{0,1\}[ap]m\) (\([A-Za-z_/+-]*\)).*/\1 \3/p' | head -n 1)
+  [ -n "$stated" ] || return 0
+  clock=${stated% *}
+  zone=${stated##* }
+  reset=$(TZ=$zone date -d "$clock" +%s 2>/dev/null) || return 0
+  now=$(date +%s)
+  [ "$reset" -gt "$now" ] || reset=$((reset + SECONDS_PER_DAY))
+  printf '%s\n' "$reset"
+}
+
+record_usage_limit() {
+  reset=$(limit_reset_epoch)
+  if [ -n "$reset" ]; then
+    retry_at=$((reset + SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS))
+  else
+    retry_at=$(($(date +%s) + SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS))
+  fi
+  printf '%s\n' "$retry_at" >"$state/retry-after"
+  say "usage limit hit; the sweep retries after $(date -u -d "@$retry_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$retry_at")"
+}
+
+# Not the session's fault, so it does not count toward giving up.
+record_failure() { # transcript_lines
+  failures=$(($(satchel_number "$(cat "$state/failures" 2>/dev/null)" 0) + 1))
+  if [ "$failures" -ge "$(satchel_session_log_max_failures)" ]; then
+    # Reuses the too-short marker: the sweep skips the session until the transcript grows.
+    printf '%s\n' "$1" >"$state/short"
+    rm -f "$state/failures" "$state/retry-after"
+    say "failed $failures times in a row; the sweep gives up until the session grows"
+    return 0
+  fi
+  printf '%s\n' "$failures" >"$state/failures"
+  backoff=$((SATCHEL_SESSION_LOG_RETRY_BASE_SECONDS * (1 << (failures - 1))))
+  printf '%s\n' "$(($(date +%s) + backoff))" >"$state/retry-after"
+}
+
+record_success() { # transcript_lines
+  printf '%s\n' "$1" >"$state/position"
+  rm -f "$state/failures" "$state/retry-after"
+}
 
 summarise() { # new_text facts_json context
   write_meta "$2" "$3"
@@ -234,6 +291,7 @@ summarise() { # new_text facts_json context
   fi
   if ! grep -q 'Session log s_' "$record" 2>/dev/null; then
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
+    hit_usage_limit && return "$USAGE_LIMIT_STATUS"
     return 1
   fi
   jq -c '.input | {summary, topics, related}' "$record" >"$state/summary.json"
@@ -266,8 +324,18 @@ run_once() {
     return 0
   fi
   cwd=$(printf '%s' "$facts" | jq -r '.cwd // empty')
-  summarise "$new_text" "$facts" "$(context_of "${cwd:-$PWD}")" || return 1
-  printf '%s\n' "$lines" >"$state/position"
+  summarise "$new_text" "$facts" "$(context_of "${cwd:-$PWD}")"
+  outcome=$?
+  if [ "$outcome" -eq 0 ]; then
+    record_success "$lines"
+    return 0
+  fi
+  if [ "$outcome" -eq "$USAGE_LIMIT_STATUS" ]; then
+    record_usage_limit
+  else
+    record_failure "$lines"
+  fi
+  return "$outcome"
 }
 
 if ! stayed_quiet; then

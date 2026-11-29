@@ -3,15 +3,20 @@
 # work this repository involves (file types, the `code` tag, dependency tags), so the rules
 # for that work load with the brief. Gives HEAD so it can judge the checkpoint the brief
 # returns. Local only (git, no network): the model's call goes over the OAuth MCP connection.
+# Also starts the session-log sweep, detached, at most once an hour (see session-log-lib.sh).
 # Also runs after compaction and /clear, which drop what was loaded, so it forgets what the
 # main agent had loaded. Silent (no output, exit 0) when SATCHEL_URL is unset.
 
+# shellcheck source-path=SCRIPTDIR
+
 dir_of_this_script=$(dirname "$0")
 # shellcheck source=lib.sh
-# shellcheck source-path=SCRIPTDIR
 . "$dir_of_this_script/lib.sh" || exit 0
+# shellcheck source=session-log-lib.sh
+. "$dir_of_this_script/session-log-lib.sh" || exit 0
 
 satchel_enabled || exit 0
+satchel_session_log_sweep_launch
 input=$(cat 2>/dev/null) || input=""
 dir=$(satchel_dir "$(satchel_input_cwd "$input")") || exit 0
 context=$(satchel_context "$dir")
