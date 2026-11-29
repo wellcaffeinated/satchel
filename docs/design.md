@@ -306,7 +306,7 @@ All tools return text content written for a model to read (compact, no JSON dump
 | `save_reference` | `title`, `description`, `content`, `format?` (default `markdown`), `topic`, `scope?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `expires?`, `topic_trigger?`, `replaces?` | Saves verbatim material and returns its id. `replaces` updates in place the same way, so `title`, `description` and `content` become optional. |
 | `read` | `id` | The full content of a reference (`r_...`), or of a memory (`m_...`). |
 | `forget` | `id` | Deletes a memory, reference, checkpoint or session log entry (`s_...`), and says what it was. |
-| `review` | `section?` (`core`, `duplicates` or `unused`), `offset?` | Read-only upkeep report (see "Review"). Without `section`, an overview of all three with the first few entries of each; with it, that section in full, paged like `recall`. |
+| `review` | `section?` (`core`, `duplicates` or `unused`), `offset?` | Read-only upkeep report (see "Review"). Without `section`, an overview of all three with the first few entries of each, plus memories with an `expires` date; with it, that section in full, paged like `recall`. |
 | `checkpoint` | `context`, `thread?` (default `main`), `commit?`, `summary?`, `done?` | Upserts the checkpoint; the reply says when it replaced an existing one, since the default `thread` makes that easy to do by accident. `done: true` deletes it (thread merged, finished or abandoned). |
 | `log_session` | `session_id`, `host?`, `context?`, `thread?`, `cwd?`, `transcript_path?`, `started?`, `last_activity?`, `summary?`, `topics?`, `related?` | Creates or patches the session log entry for `session_id` and says which. A new entry needs `host`, `context` and `summary`; on an update every field left out (or blank) keeps its stored value, and `[]` clears a list; a text field can be replaced but not cleared. Times are stored as UTC timestamps, a bare day as its midnight. Meant for the plugin's background job (see "Session log"). |
 | `find_sessions` | `query?`, `context?`, `host?`, `thread?`, `limit?` (default 5, at most 50), `offset?` | Session log entries in full: header (session id, context @ thread, host, times, `s_` id), summary, topics, related, transcript path and cwd. Filters are exact. Without `query`, newest activity first; with it, see "Session log". Paged like `recall`, over at most 100 matches; past that a line says to narrow the search. |
@@ -498,14 +498,22 @@ when the owner asks for something to be kept in mind in every conversation.
 
 ## Review
 
-`review` is a read-only report for upkeep. It computes; deciding what to pin, merge or
-relabel is left to its reader, the owner or a scheduled job. The overview ends with
-Satchel's rules for acting on it (`UPKEEP_RULES` in `src/server/review.ts`), the same for
-every owner: what belongs in the core, keeping it under 80% of the cap, at most 3 pin
-changes and 5 metadata fixes per run, duplicates reported but never merged, nothing
-forgotten, candidates checked against `core.md` and pinned memories. They tell the reader
-to recall the topic `memory-upkeep` first: stated memories there adjust how upkeep is done,
-but cannot lift the limits or allow forgetting. Memories in that topic are never core
+`review` is a read-only report for upkeep. It computes; deciding what to pin, merge,
+refresh or relabel is left to its reader, the owner or a scheduled job. The overview ends
+with Satchel's rules for acting on it (`UPKEEP_RULES` in `src/server/review.ts`), the same
+for every owner: what belongs in the core, keeping it under 80% of the cap, candidates
+checked against `core.md` and pinned memories, and per run at most 3 pin changes, 5
+metadata fixes, 5 merges and 1 refresh. A merge keeps the stated, then inferred, then
+imported memory, then the clearer one, and forgets the other; a pair of stated memories
+that differ in substance, or one contradicting the core, goes to the owner instead. A
+refresh rewrites a memory that says to refresh it from a date that has arrived (such as a
+summary of current work) from recent sessions, with a new `expires`. Nothing else is
+forgotten, unused memories included. Each forgotten memory's id, full text and the id it
+was merged into go in the report, and the store's git history is how to restore it; there
+is no trash. The report says what changed first, then what needs the owner. The rules tell
+the reader to recall the topic `memory-upkeep` first: stated memories there adjust how
+upkeep is done and may make the limits stricter, but cannot lift them or allow any other
+forgetting. Memories in that topic are never core
 candidates. Usage is measured over the last `USAGE_WINDOW_DAYS` (60) days
 from the recall log, leaving out `core` showings and `search` results: a search fills its
 page with loose matches, so appearing in one is not use. A memory's usage is the number of
@@ -535,6 +543,9 @@ both memories in full. With embeddings, cosine at least 0.78 (stricter than `mem
 0.75: tuned on hand-labelled pairs, where duplicates scored 0.79 to 0.87 and distinct
 rules at most 0.71). Without, the `memorize` full-text check run for every memory, kept
 when the two first paragraphs share at least half their words.
+
+**Expiring.** The overview only: live memories with an `expires` date, soonest first, so
+an upkeep job can find one that is due for a refresh.
 
 **Unused.** Live, unpinned memories created before the window that nothing has used in
 it. Unused often means hard to find rather than useless, so each gets hints naming what
