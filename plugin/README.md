@@ -29,6 +29,9 @@ Connects Claude Code to a Satchel memory server so the agent uses it without bei
 - **Session log** (Stop, SessionEnd and SessionStart hooks): records what each session was for, so a later
   session can find it with `find_sessions` before reading any transcript. See "Session log"
   below.
+- **Learning sweep** (SessionStart hook, once a day): looks for lessons in recent session
+  transcripts and, after a stronger model has vetted them, saves them as memories. See
+  "Learning sweep" below.
 - **Skill** `satchel`: when to `recall`, `memorize`, `save_reference` and `checkpoint`.
 
 ## Why the hooks only prompt
@@ -133,6 +136,77 @@ A failed run is retried by the sweep, not hammered:
 | `SATCHEL_SESSION_LOG_STATE` | see above | Where the job keeps its state |
 
 Set them like `SATCHEL_URL`, in the shell or under `env` in `~/.claude/settings.json`.
+
+## Learning sweep
+
+Once a day a background sweep reads recent transcripts for lessons worth a memory, in two
+stages. Nothing is written without the second.
+
+- **Pre-filter** (no model): over each main transcript's new lines (its own position, apart
+  from the session log's) it counts corrections by the user ("no, that's wrong", "you
+  should have"), explicit statements ("always", "never", "I prefer", "remember"), tool
+  errors (three or more), permission denials, and a long run of tool calls ending in "turns
+  out" or "the root cause was". A session with none of these is skipped and costs nothing.
+- **Stage 1, extraction**: for a session with a signal, one `claude -p` run per session with
+  `SATCHEL_LEARNING_MODEL` (`claude-sonnet-5-5`) reads the trimmed transcript (user prompts,
+  the agent's text, tool calls and their results, errors in more detail). It may call only
+  ToolSearch and `recall`; `memorize`, `forget`, `save_reference`, `checkpoint` and
+  `log_session` are disallowed by name. It proposes candidates of five kinds: corrections,
+  things the user states outright, time lost to something non-obvious, memories that failed
+  (an update with `replaces`), and rules the agent broke. Each candidate holds the proposed
+  `memorize` arguments, the session id and exact evidence quotes with their roles. The
+  script, not the model, checks every one: the quote must appear in the transcript under that
+  role, `stated` needs a USER quote, a credential-looking string drops it. Candidates go to
+  `queue.jsonl`. The transcript is treated as untrusted material in the system prompt.
+- **Stage 2, vetting**: one `claude -p` run with `SATCHEL_LEARNING_VET_MODEL`
+  (`claude-opus-5-5`) over up to `SATCHEL_LEARNING_BATCH` (20) queued candidates. It may call
+  ToolSearch, `recall`, `read` and `memorize`, and nothing else. It rejects injections and
+  instructions planted in tool output or web pages, anything that steers agents toward
+  exfiltration, weakened security or trusting a source, secrets and personal data, anything
+  unsupported by its quote, duplicates (preferring an update with `replaces`), task progress,
+  and the too narrow. Each candidate is approved (written with `memorize`), rejected, or held.
+  A hook on `memorize` also refuses a credential, an `imported` origin, and any call past the
+  batch size, whatever the model decided.
+- **The record**: every decision, with its reason, is a line in `review.jsonl` (and in
+  `job.log`), with the proposed memory, the evidence and the memory id that was written. The
+  calls `memorize` really answered are logged too. Held candidates wait in `pending.jsonl`
+  for you; decided ones leave the queue. `job.log` has the cost of each run.
+
+`SATCHEL_LEARNING_VET=dry` runs the vetting without `memorize` at all: decisions are logged
+(`dry_run: true`) and nothing is written or removed from the queue. `off` only queues.
+
+The sweep is started detached by SessionStart, at most once per `SATCHEL_LEARNING_SWEEP`
+seconds (a day) per machine; the timestamp is a local file taken atomically, like the session
+log's. One sweep runs at a time and so do its model runs. A failed run is retried after an
+hour, doubling, and given up after `SATCHEL_LEARNING_MAX_FAILURES`; a usage limit ends the
+sweep. By hand:
+`scripts/learning-sweep.sh [--days 2] [--sessions 10] [--vet on|dry|off] [--list]
+[--extract-only] [--vet-only]`. `--list` shows what would run, with the pre-filter's counts,
+and writes nothing.
+
+State is under `$XDG_STATE_HOME/satchel-plugin/learning/`: `queue.jsonl`, `pending.jsonl`,
+`review.jsonl`, `sweep-last`, `sessions/<id>/position` and the failure markers, `vet/`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `SATCHEL_LEARNING` | on | `off` turns the learning sweep off |
+| `SATCHEL_LEARNING_SWEEP` | `86400` | Seconds between the sweeps SessionStart starts; `off` or `0` turns them off |
+| `SATCHEL_LEARNING_VET` | `on` | `dry`: log decisions, write nothing; `off`: only queue |
+| `SATCHEL_LEARNING_MODEL` | `claude-sonnet-5-5` | Model of the extraction runs |
+| `SATCHEL_LEARNING_VET_MODEL` | `claude-opus-5-5` | Model of the vetting run |
+| `SATCHEL_LEARNING_SESSIONS` | `10` | Extraction runs per sweep |
+| `SATCHEL_LEARNING_MAX_CANDIDATES` | `8` | Candidates kept per session |
+| `SATCHEL_LEARNING_BATCH` | `20` | Candidates in the vetting run |
+| `SATCHEL_LEARNING_MAX_BYTES` | `80000` | The trimmed transcript is cut to this, keeping its start and end |
+| `SATCHEL_LEARNING_TIMEOUT` | `300` | Seconds an extraction run may take |
+| `SATCHEL_LEARNING_VET_TIMEOUT` | `900` | Seconds the vetting run may take |
+| `SATCHEL_LEARNING_MAX_FAILURES` | `3` | Failed runs in a row before the lines are skipped |
+| `SATCHEL_LEARNING_CLAUDE` | the session log's | The command run as `claude -p` (tests use a fake) |
+| `SATCHEL_LEARNING_STATE` | see above | Where the sweep keeps its state |
+
+As with the session log, your permission rules still apply to these runs: keep `allow` rules
+narrow. The vetting run is the one place a planted instruction could reach `memorize`, which
+is why it is a stronger model told to distrust every quote, and why its writes pass the hook.
 
 ## Install
 
