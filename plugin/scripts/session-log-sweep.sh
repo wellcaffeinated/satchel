@@ -84,8 +84,6 @@ forget_old_state() {
 }
 
 [ "$dry_run" = true ] || forget_old_state
-# A usage limit stops the sweep: every run after it would hit the same limit.
-USAGE_LIMIT_STATUS=3
 done_count=0
 limited=false
 candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ] && [ "$limited" = false ]; do

@@ -55,6 +55,10 @@ function run(sandbox: Sandbox, script: string, input: Record<string, unknown>): 
       CLAUDE_PLUGIN_DATA: sandbox.data,
       // session-start.sh would otherwise start a real sweep over the real transcripts
       SATCHEL_SESSION_LOG_SWEEP: 'off',
+      SATCHEL_LEARNING_SWEEP: 'off',
+      // and whatever it did start would write into the sandbox, not the real state folders
+      SATCHEL_SESSION_LOG_STATE: join(sandbox.data, 'session-log'),
+      SATCHEL_LEARNING_STATE: join(sandbox.data, 'learning'),
     },
     encoding: 'utf8',
   })

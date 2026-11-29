@@ -21,6 +21,12 @@ SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS=$((60 * 60))
 # Past a limit's stated reset, in case the clocks differ a little.
 SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS=60
 SECONDS_PER_DAY=$((60 * 60 * 24))
+# Of the characters kept when a text is cut, the share taken from its start.
+SATCHEL_TRIM_HEAD_SHARE_PERCENT=25
+TIMED_OUT_STATUS=124
+# What a job exits with when its run hit a usage limit; a sweep stops on it, since every run
+# after it would hit the same limit.
+USAGE_LIMIT_STATUS=3
 # A sweep gate directory this old was left by a hook that was killed while holding it.
 SATCHEL_SESSION_LOG_GATE_STALE_MINUTES=1
 # A lock directory without a pid file is being taken right now; only after this long is it
@@ -139,26 +145,91 @@ satchel_session_log_launch() { # transcript delay_seconds
     sh "$(dirname "$0")/session-log-job.sh" "$1" "$2"
 }
 
-# Claims the right to start a sweep: succeeds for one caller per interval, however many
-# sessions start together. The check and the timestamp write happen under a mkdir gate; a
-# caller that finds the gate taken lets the other one decide.
-satchel_take_sweep_slot() { # interval_seconds
-  slot_root=$(satchel_session_log_root)
-  slot_gate="$slot_root/sweep.gate"
+# Claims the right to start a recurring job: succeeds for one caller per interval, however
+# many sessions start together. The check and the timestamp write happen under a mkdir gate; a
+# caller that finds the gate taken lets the other one decide. The timestamp is <name>-last in
+# the root folder.
+satchel_take_slot() { # root name interval_seconds
+  slot_root=$1
+  slot_gate="$slot_root/$2.gate"
   mkdir -p "$slot_root" 2>/dev/null || return 1
   if ! mkdir "$slot_gate" 2>/dev/null; then
     [ -n "$(find "$slot_gate" -maxdepth 0 -mmin "+$SATCHEL_SESSION_LOG_GATE_STALE_MINUTES" 2>/dev/null)" ] || return 1
     rm -rf "$slot_gate"
     mkdir "$slot_gate" 2>/dev/null || return 1
   fi
-  slot_last=$(satchel_number "$(cat "$slot_root/sweep-last" 2>/dev/null)" 0)
+  slot_last=$(satchel_number "$(cat "$slot_root/$2-last" 2>/dev/null)" 0)
   slot_now=$(date +%s)
-  if [ "$((slot_now - slot_last))" -lt "$1" ]; then
+  if [ "$((slot_now - slot_last))" -lt "$3" ]; then
     rmdir "$slot_gate"
     return 1
   fi
-  printf '%s\n' "$slot_now" >"$slot_root/sweep-last"
+  printf '%s\n' "$slot_now" >"$slot_root/$2-last"
   rmdir "$slot_gate"
+}
+
+satchel_take_sweep_slot() { # interval_seconds
+  satchel_take_slot "$(satchel_session_log_root)" sweep "$1"
+}
+
+# Runs a command for at most `seconds`, then stops it; exit status 124 means it was stopped.
+# Without a `timeout` command (stock macOS) the command runs unbounded.
+satchel_with_time_limit() { # seconds command...
+  limit_seconds=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 10 "$limit_seconds" "$@"
+  else
+    "$@"
+  fi
+}
+
+# A `claude -p` run reports a usage or rate limit as an API error 429 in its JSON result.
+satchel_hit_usage_limit() { # result_json_file
+  jq -e '.is_error == true and (.api_error_status == 429 or .api_error == "usage_limit_reached")' \
+    "$1" >/dev/null 2>&1
+}
+
+# The limit's message names when it lifts: "resets 9pm (America/Toronto)". Prints that moment
+# as epoch seconds, or nothing when the message does not say it that way or `date` cannot
+# convert it (only GNU date takes -d).
+satchel_limit_reset_epoch() { # result_json_file
+  stated=$(jq -r '.result // empty' "$1" 2>/dev/null | sed -n \
+    's/.*resets \([0-9]\{1,2\}\(:[0-9][0-9]\)\{0,1\} \{0,1\}[ap]m\) (\([A-Za-z_/+-]*\)).*/\1 \3/p' | head -n 1)
+  [ -n "$stated" ] || return 0
+  clock=${stated% *}
+  zone=${stated##* }
+  reset=$(TZ=$zone date -d "$clock" +%s 2>/dev/null) || return 0
+  now=$(date +%s)
+  [ "$reset" -gt "$now" ] || reset=$((reset + SECONDS_PER_DAY))
+  printf '%s\n' "$reset"
+}
+
+# Keeps the first and last parts of a long text read from stdin, with a marker saying how much
+# was dropped (the start says what the session was for, the end where it stands).
+satchel_cut_to_size() { # max_bytes
+  cut_max=$1
+  cut_text=$(cat)
+  cut_size=$(printf '%s' "$cut_text" | wc -c | tr -d ' ')
+  if [ "$cut_size" -le "$cut_max" ]; then
+    printf '%s\n' "$cut_text"
+    return
+  fi
+  cut_head=$((cut_max * SATCHEL_TRIM_HEAD_SHARE_PERCENT / 100))
+  cut_tail=$((cut_max - cut_head))
+  printf '%s' "$cut_text" | head -c "$cut_head" | satchel_whole_characters
+  printf '\n[... about %s bytes left out ...]\n' "$((cut_size - cut_max))"
+  printf '%s\n' "$cut_text" | tail -c "$cut_tail" | satchel_whole_characters
+}
+
+# Drops the bytes of a character that a byte-count cut split in two.
+satchel_whole_characters() {
+  if command -v iconv >/dev/null 2>&1; then
+    # iconv -c drops the invalid bytes and then exits 1 for them; that is the point here.
+    iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
+  else
+    cat
+  fi
 }
 
 # SessionStart: starts the sweep detached, at most once per interval on this machine. Local

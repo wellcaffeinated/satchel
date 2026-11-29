@@ -189,48 +189,10 @@ disallowed_tools() {
   done
 }
 
-# Runs a command for at most `seconds`, then stops it; exit status 124 means it was stopped.
-# Without a `timeout` command (stock macOS) the command runs unbounded.
-with_time_limit() { # seconds command...
-  seconds=$1
-  shift
-  if command -v timeout >/dev/null 2>&1; then
-    timeout -k 10 "$seconds" "$@"
-  else
-    "$@"
-  fi
-}
-
-TIMED_OUT_STATUS=124
-# What the job exits with when the summary run hit a usage limit; the sweep stops on it, since
-# every run after it would hit the same limit.
-USAGE_LIMIT_STATUS=3
-
 # ---- failures: when to try again -------------------------------------------------------
 
-# The summary run reports a usage or rate limit as an API error 429 in its JSON result.
-hit_usage_limit() {
-  jq -e '.is_error == true and (.api_error_status == 429 or .api_error == "usage_limit_reached")' \
-    "$state/last-run.json" >/dev/null 2>&1
-}
-
-# The limit's message names when it lifts: "resets 9pm (America/Toronto)". Prints that moment
-# as epoch seconds, or nothing when the message does not say it that way or `date` cannot
-# convert it (only GNU date takes -d).
-limit_reset_epoch() {
-  stated=$(jq -r '.result // empty' "$state/last-run.json" 2>/dev/null | sed -n \
-    's/.*resets \([0-9]\{1,2\}\(:[0-9][0-9]\)\{0,1\} \{0,1\}[ap]m\) (\([A-Za-z_/+-]*\)).*/\1 \3/p' | head -n 1)
-  [ -n "$stated" ] || return 0
-  clock=${stated% *}
-  zone=${stated##* }
-  reset=$(TZ=$zone date -d "$clock" +%s 2>/dev/null) || return 0
-  now=$(date +%s)
-  [ "$reset" -gt "$now" ] || reset=$((reset + SECONDS_PER_DAY))
-  printf '%s\n' "$reset"
-}
-
 record_usage_limit() {
-  reset=$(limit_reset_epoch)
+  reset=$(satchel_limit_reset_epoch "$state/last-run.json")
   if [ -n "$reset" ]; then
     retry_at=$((reset + SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS))
   else
@@ -273,7 +235,7 @@ summarise() { # new_text facts_json context
     cd "$state" || exit 1
     SATCHEL_SESSION_LOG_JOB=1 SATCHEL_SESSION_LOG_META="$state/meta.json" \
       SATCHEL_SESSION_LOG_RECORD="$record" ENABLE_TOOL_SEARCH=true \
-      with_time_limit "$(satchel_session_log_timeout)" \
+      satchel_with_time_limit "$(satchel_session_log_timeout)" \
       "$claude_command" -p --model "$model" --no-session-persistence \
       --tools ToolSearch \
       --allowedTools "ToolSearch mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session" \
@@ -291,7 +253,7 @@ summarise() { # new_text facts_json context
   fi
   if ! grep -q 'Session log s_' "$record" 2>/dev/null; then
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
-    hit_usage_limit && return "$USAGE_LIMIT_STATUS"
+    satchel_hit_usage_limit "$state/last-run.json" && return "$USAGE_LIMIT_STATUS"
     return 1
   fi
   jq -c '.input | {summary, topics, related}' "$record" >"$state/summary.json"
