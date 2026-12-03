@@ -339,7 +339,7 @@ All tools return text content written for a model to read (compact, no JSON dump
 | `brief` | `context?`, `thread?`, `host?`, `filetypes?`, `tags?`, `about?` | Core (`core.md`, then the pinned memories the caller can see); topic map with counts; the labels lines and the `About:` line; the machines that have host-scoped memories (and which is the caller's when `host` is given); with `context`, the count of its context-scoped memories and the checkpoint for `thread` (or all of the context's checkpoints), and without it the most recently updated checkpoints, one line each; with `filetypes` or `tags`, a "Loaded for this work" section holding every matching memory in full plus the titles of matching references, paged like `recall`; with `about`, a "Loaded about" section holding every memory about those entities, paged the same way; the usage rules. |
 | `recall` | `query?`, `topic?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `kind?`, `limit?`, `offset?` | Matching memories in full, then matching references by title. At least one of `query`, `topic`, `host`, `kind`, `filetypes`, `tags`, `about`. With `query` it searches; without, it lists. `kind` keeps only memories of that kind, and on its own lists every memory of it; references have no kind, so a request with `kind` lists none. Paged (see below). Logs each returned memory id (see "Recall log"). |
 | `memorize` | `text`, `topic`, `kind?` (default `fact`), `origin?` (default `inferred`), `date?`, `expires?`, `about?`, `scope?` (default `global`), `context?`, `host?`, `filetypes?`, `tags?`, `core?`, `topic_trigger?`, `replaces?` | Saves and returns the id (the result names the kind and origin saved, defaults included), plus up to 3 similar existing memories so the caller can merge (not on an update that leaves `text` alone, which cannot create a duplicate). Unknown `topic` without `topic_trigger` is an error that lists existing topics. `replaces: <id>` updates that memory in place: every field left out keeps its stored value, so `text` and `topic` become optional (see "Updating in place"). |
-| `save_technique` | `title`, `when`, `body`, `origin?` (default `inferred`), `scope?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `expires?`, `replaces?` | Saves a technique and returns its brief line. `replaces` updates in place the same way, so `title`, `when` and `body` become optional. A separate tool from `save_reference`, so its description can say when to call it and a host can deny it alone (for example to an agent that browses the web) while allowing `memorize`. |
+| `save_technique` | `title`, `when`, `body`, `origin?` (default `inferred`), `scope?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `expires?`, `replaces?` | Saves a technique and returns its brief line, plus up to 3 existing techniques whose triggers are close, for the caller to judge (see "Techniques"; not on an update that keeps the title and `when`). `replaces` updates in place the same way, so `title`, `when` and `body` become optional. A separate tool from `save_reference`, so its description can say when to call it and a host can deny it alone (for example to an agent that browses the web) while allowing `memorize`. |
 | `save_reference` | `title`, `description`, `content`, `format?` (default `markdown`), `topic`, `scope?`, `context?`, `host?`, `filetypes?`, `tags?`, `about?`, `expires?`, `topic_trigger?`, `replaces?` | Saves verbatim material and returns its id. `replaces` updates in place the same way, so `title`, `description` and `content` become optional. |
 | `read` | `id` | The full content of a reference (`r_...`), a technique (`t_...`) or a memory (`m_...`). A technique starts with its line and how far to trust it: the user's own steps, or, when `inferred`, steps an agent wrote that the user has not confirmed. |
 | `forget` | `id` | Deletes a memory, reference, technique, checkpoint or session log entry (`s_...`), and says what it was. |
@@ -562,6 +562,20 @@ technique is a line the agent always sees that names the task.
   inferred techniques at once rather than hold them for confirmation; the defences are the
   `inferred` mark in the brief line, the trust line `read` puts before the steps, and the
   separate `save_technique` tool, which a host can deny to agents it trusts less.
+- **Duplicates**: `save_technique` names up to `TECHNIQUE_SIMILAR_MAX` (3) existing
+  techniques that may be for the same tasks, compared by trigger, not steps: the title,
+  then the `when` without its opening word ("before"), which every trigger shares and which
+  otherwise pulls every score up together. Candidates are the techniques a brief listing the
+  new one would also list (global, its context's, its machine's). With embeddings the score
+  is cosine, cut at `TECHNIQUE_SIMILAR_MIN_COSINE` (0.78); without, the share of task words
+  (filler dropped, light stemming), cut at `TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP` (0.4).
+  `fixtures/technique-pairs.ts` holds pairs that are the same tasks in other words and pairs
+  that look alike but are not; `pnpm technique-pairs` scores them. With bge-small no cut
+  separates them (duplicates 0.794-0.943, look-alikes 0.656-0.836: "outlining a document"
+  and "proofreading a document" score 0.792), so the cut sits below every duplicate and the
+  reply asks the agent to judge: merge into one for the same tasks, else keep both and make
+  each `when` say what sets it apart. The word fallback misses paraphrases that share no
+  task words ("setting up a new machine", "configuring a freshly installed computer").
 - **Usage**: `read` of a technique is logged in the recall log with `via: read`, so a later
   `review` can find techniques nothing reads.
 

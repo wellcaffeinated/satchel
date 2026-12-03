@@ -93,6 +93,12 @@ export interface Technique extends Placement, Stamp {
 /** A technique without its body, as listings show it. */
 export type TechniqueSummary = Omit<Technique, 'body'>
 
+export interface SaveTechniqueResult {
+  technique: Technique
+  /** Up to 3 existing techniques whose title and `when` are close to the saved one's. */
+  similar: TechniqueSummary[]
+}
+
 /** Fields of a save; with `replaces`, the same patch rules as `SaveReferenceInput`. */
 export interface SaveTechniqueInput {
   title?: string
@@ -349,7 +355,7 @@ export interface Store {
   saveReference(input: SaveReferenceInput): Promise<Reference>
   /** Live techniques the caller can see, best match first with a query, else local then by title. */
   techniques(input: TechniqueQuery): Promise<TechniqueSummary[]>
-  saveTechnique(input: SaveTechniqueInput): Promise<Technique>
+  saveTechnique(input: SaveTechniqueInput): Promise<SaveTechniqueResult>
   /** A memory, reference or technique by id, expired or not. Throws SatchelError("not_found"). */
   read(
     id: string,

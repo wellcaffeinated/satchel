@@ -18,7 +18,13 @@ import {
   TAG_PATTERN,
   THREAD_MAX_CHARS,
 } from '../config.ts'
-import { type Forgotten, type Memory, SatchelError, type Store } from '../types.ts'
+import {
+  type Forgotten,
+  type Memory,
+  SatchelError,
+  type Store,
+  type TechniqueSummary,
+} from '../types.ts'
 import { type Page, pageOf } from './paging.ts'
 import {
   checkpointCommit,
@@ -402,7 +408,7 @@ export function createSatchelService(options: {
   async function saveTechnique(args: SaveTechniqueArgs, client: string): Promise<string> {
     assertNewTechniqueFields(args)
     assertScopeFields(args)
-    const technique = await store.saveTechnique({
+    const { technique, similar } = await store.saveTechnique({
       title: args.title,
       when: args.when,
       body: args.body,
@@ -418,7 +424,28 @@ export function createSatchelService(options: {
       source: client,
     })
     const verb = args.replaces ? 'Updated' : 'Saved'
-    return `${verb} technique (${technique.origin}, steps ${technique.body.length} characters); the brief lists it as:\n${renderTechniqueLine(technique)}`
+    // An update that keeps the title and `when` cannot have become a duplicate.
+    const triggerUnchanged =
+      args.replaces !== undefined && args.title === undefined && args.when === undefined
+    return [
+      `${verb} technique (${technique.origin}, steps ${technique.body.length} characters); the brief lists it as:`,
+      renderTechniqueLine(technique),
+      ...(triggerUnchanged ? [] : similarTechniqueSection(technique.id, similar)),
+    ].join('\n')
+  }
+
+  /**
+   * Close triggers are not always the same task ("outlining a document" and "proofreading a
+   * document" score alike), so the reply asks the agent to judge rather than to merge.
+   */
+  function similarTechniqueSection(newId: string, similar: TechniqueSummary[]): string[] {
+    if (similar.length === 0) return []
+    return [
+      'Existing techniques with similar triggers. Judge each: if one is for the same tasks, merge',
+      `into it (call \`save_technique\` with replaces=<its id> and the combined steps, then \`forget\` ${newId});`,
+      'if it is for different tasks, keep both, and make sure each `when` line says what sets it apart.',
+      ...similar.map(renderTechniqueLine),
+    ]
   }
 
   async function read(args: ReadArgs, client: string): Promise<string> {

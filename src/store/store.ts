@@ -5,6 +5,10 @@ import {
   CORE_MAX_CHARS,
   EXPIRY_SWEEP_INTERVAL_MS,
   REFERENCES_LISTED_MAX,
+  TECHNIQUE_SIMILAR_CANDIDATES_MAX,
+  TECHNIQUE_SIMILAR_MAX,
+  TECHNIQUE_SIMILAR_MIN_COSINE,
+  TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP,
   TECHNIQUES_LISTED_MAX,
 } from '../config.ts'
 import { createHuggingFaceLoader, type EmbedderLoader } from '../embed/index.ts'
@@ -28,12 +32,14 @@ import {
   SatchelError,
   type SaveReferenceInput,
   type SaveTechniqueInput,
+  type SaveTechniqueResult,
   type SessionLog,
   type SessionQuery,
   type SimilarPair,
   type Store,
   type Technique,
   type TechniqueQuery,
+  type TechniqueSummary,
   type Topic,
 } from '../types.ts'
 import { createEmbeddingWorker } from './embedding-worker.ts'
@@ -52,6 +58,12 @@ import { createRepoWatcher } from './repo-watcher.ts'
 import { renderSession, sessionPath } from './session-files.ts'
 import { validateLogSession } from './session-validation.ts'
 import { safePathSegment, slugifyBody } from './slug.ts'
+import {
+  closestTechniques,
+  triggerText,
+  triggerWordOverlap,
+  vectorScores,
+} from './technique-similarity.ts'
 import { formatTimestamp } from './time.ts'
 import { createTopicsFile } from './topics-file.ts'
 import {
@@ -564,7 +576,35 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     return technique
   }
 
-  async function saveTechniqueLocked(input: SaveTechniqueInput): Promise<Technique> {
+  /**
+   * Existing techniques whose title and `when` are close to `technique`'s, closest first: by
+   * embedding when the model is loaded, else by shared task words. Compared with the ones a
+   * brief listing it would also list: global, its own context's and its own machine's.
+   */
+  async function similarTechniques(technique: Technique): Promise<TechniqueSummary[]> {
+    const others = index
+      .findTechniques({
+        context: technique.context,
+        host: technique.host,
+        limit: TECHNIQUE_SIMILAR_CANDIDATES_MAX,
+      })
+      .filter((other) => other.id !== technique.id)
+    if (others.length === 0) return []
+    const vectors = await worker.passageVectors([technique, ...others].map(triggerText))
+    const [candidate, ...rest] = vectors ?? []
+    const byVector = candidate !== undefined
+    const scores = byVector
+      ? vectorScores(candidate, rest)
+      : others.map((other) => triggerWordOverlap(technique, other))
+    return closestTechniques({
+      others,
+      scores,
+      minScore: byVector ? TECHNIQUE_SIMILAR_MIN_COSINE : TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP,
+      limit: TECHNIQUE_SIMILAR_MAX,
+    })
+  }
+
+  async function saveTechniqueLocked(input: SaveTechniqueInput): Promise<SaveTechniqueResult> {
     const replaced = input.replaces === undefined ? undefined : requireTechnique(input.replaces)
     const fields = validateTechnique(input, replaced)
     const source = cleanClientName(input.source)
@@ -588,7 +628,7 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       paths: [path, ...moved],
       message: commitMessage(replaced ? 'update' : 'technique', `${id} ${fields.title}`, source),
     })
-    return technique
+    return { technique, similar: await similarTechniques(technique) }
   }
 
   /** What an id names, so forget can report it; undefined when nothing does. */

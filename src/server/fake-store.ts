@@ -17,6 +17,7 @@ import {
   SatchelError,
   type SaveReferenceInput,
   type SaveTechniqueInput,
+  type SaveTechniqueResult,
   type SessionLog,
   type SessionQuery,
   type SimilarPair,
@@ -259,7 +260,15 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     return rest
   }
 
-  async function saveTechnique(input: SaveTechniqueInput): Promise<Technique> {
+  /** Stands in for the real similarity: another technique with the same `when`, any case. */
+  function sameWhen(technique: Technique): TechniqueSummary[] {
+    return [...techniquesById.values()]
+      .filter((other) => other.id !== technique.id)
+      .filter((other) => other.when.toLowerCase() === technique.when.toLowerCase())
+      .map(({ body: _body, ...summary }) => summary)
+  }
+
+  async function saveTechnique(input: SaveTechniqueInput): Promise<SaveTechniqueResult> {
     const previous = input.replaces ? techniquesById.get(input.replaces) : undefined
     if (input.replaces && !previous) {
       throw new SatchelError('not_found', `No technique ${input.replaces}.`)
@@ -283,7 +292,7 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
       body: requireField(merged.body, 'body'),
     }
     techniquesById.set(technique.id, technique)
-    return technique
+    return { technique, similar: sameWhen(technique) }
   }
 
   async function read(id: string) {

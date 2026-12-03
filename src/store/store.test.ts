@@ -138,7 +138,7 @@ describe('store', () => {
   })
 
   describe('techniques', () => {
-    const save = (
+    const saveWithSimilar = (
       store: SatchelStore,
       extra: Partial<Parameters<SatchelStore['saveTechnique']>[0]> = {},
     ) =>
@@ -150,6 +150,8 @@ describe('store', () => {
         source: 'test-client',
         ...extra,
       })
+    const save = async (...args: Parameters<typeof saveWithSimilar>) =>
+      (await saveWithSimilar(...args)).technique
     const ids = async (store: SatchelStore, input: Parameters<SatchelStore['techniques']>[0]) =>
       (await store.techniques(input)).map((technique) => technique.id)
 
@@ -234,6 +236,71 @@ describe('store', () => {
         code: 'not_found',
       })
       expect(git(repoDir(), 'status', '--porcelain').trim()).toBe('')
+    })
+
+    describe('similar techniques on save', () => {
+      // Each group is one direction, so "outline" and "outlining" mean the same and
+      // "proofreading" something else: a stand-in for the model's sense of the task.
+      const Tasks = [
+        ['outline', 'outlines', 'outlining', 'outlined'],
+        ['proofread', 'proofreading'],
+        ['document', 'doc', 'docs'],
+      ]
+      const titles = (similar: { title: string }[]) => similar.map((t) => t.title)
+
+      it('names a technique for the same tasks in other words, by embedding', async () => {
+        const store = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(Tasks)),
+        })
+        await store.embeddingsIdle()
+        await save(store, { title: 'Outlining', when: 'before outlining a document' })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        const { similar } = await saveWithSimilar(store, {
+          title: 'Writing outlines',
+          when: 'when drafting an outline for a doc',
+        })
+        expect(titles(similar)).toEqual(['Outlining'])
+      })
+
+      it('falls back to shared task words without embeddings', async () => {
+        const store = await open()
+        await save(store, { title: 'Commit messages', when: 'before writing a commit message' })
+        await save(store, {
+          title: 'PR descriptions',
+          when: 'before writing a pull request description',
+        })
+        const duplicate = await saveWithSimilar(store, {
+          title: 'Writing a commit',
+          when: 'before committing, when composing the commit message',
+        })
+        expect(titles(duplicate.similar)).toEqual(['Commit messages'])
+        const distinct = await saveWithSimilar(store, {
+          title: 'Blog posts',
+          when: 'before writing a blog post',
+        })
+        expect(distinct.similar).toEqual([])
+      })
+
+      it('compares with what a brief listing it would list, and never with itself', async () => {
+        const store = await open()
+        await save(store, {
+          title: 'Commit messages',
+          when: 'before writing a commit message',
+          scope: 'context',
+          context: 'other',
+        })
+        const own = await saveWithSimilar(store, {
+          title: 'Commit messages',
+          when: 'before writing a commit message',
+        })
+        expect(own.similar).toEqual([])
+        const again = await saveWithSimilar(store, {
+          replaces: own.technique.id,
+          body: 'New steps.',
+        })
+        expect(again.similar).toEqual([])
+      })
     })
 
     it('expires like a memory', async () => {

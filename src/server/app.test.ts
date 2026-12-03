@@ -732,6 +732,28 @@ describe('techniques over MCP', () => {
     expect(state.harness?.store.recallLog.at(-1)).toMatchObject({ id, via: 'read' })
   })
 
+  it('names techniques with a similar trigger and asks the agent to judge them', async () => {
+    const first = await call('save_technique', {
+      title: 'Bug reports',
+      when: 'before filing a bug',
+      body: 'Steps to reproduce first.',
+    })
+    const firstId = /t_\w{8}/.exec(first.text)?.[0] ?? ''
+    expect(first.text).not.toContain('similar triggers')
+    const second = await call('save_technique', {
+      title: 'Filing issues',
+      when: 'Before filing a bug',
+      body: 'Search for an existing issue first.',
+    })
+    const secondId = /t_\w{8}/.exec(second.text)?.[0] ?? ''
+    expect(second.text).toContain('Existing techniques with similar triggers. Judge each')
+    expect(second.text).toContain(`then \`forget\` ${secondId}`)
+    expect(second.text).toContain('if it is for different tasks, keep both')
+    expect(second.text).toContain(`- ${firstId} Bug reports: before filing a bug`)
+    const stepsOnly = await call('save_technique', { replaces: secondId, body: 'New steps.' })
+    expect(stepsOnly.text).not.toContain('similar triggers')
+  })
+
   it('marks an inferred technique as unconfirmed and needs title, when and body', async () => {
     const saved = await call('save_technique', {
       title: 'Releasing',

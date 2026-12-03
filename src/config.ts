@@ -22,6 +22,17 @@ export const BRIEF_TECHNIQUES_MAX_CHARS = 2_000
 // How many techniques the brief considers before cutting to its size; listings elsewhere.
 export const BRIEF_TECHNIQUES_CONSIDERED_MAX = 100
 export const TECHNIQUES_LISTED_MAX = 10
+// save_technique names up to this many existing techniques that may cover the same tasks,
+// compared by title and `when` (see src/store/technique-similarity.ts). With bge-small, 8
+// hand-written duplicate pairs scored 0.794-0.943 and 10 look-alike pairs for different tasks
+// 0.656-0.836, so no cosine separates them: the cut sits below every duplicate and the agent
+// reading the reply judges the look-alikes. Without embeddings, shared task words: the same
+// duplicates scored 0-0.714 and look-alikes 0.125-0.6.
+export const TECHNIQUE_SIMILAR_MIN_COSINE = 0.78
+export const TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP = 0.4
+export const TECHNIQUE_SIMILAR_MAX = 3
+// How many existing techniques a save compares against.
+export const TECHNIQUE_SIMILAR_CANDIDATES_MAX = 200
 export const LABELS_MAX_COUNT = 10
 export const LABEL_MAX_CHARS = 32
 export const FILETYPE_PATTERN = /^[a-z0-9]+$/

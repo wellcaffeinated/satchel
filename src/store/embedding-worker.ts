@@ -15,6 +15,8 @@ export interface EmbeddingWorker {
   start(): void
   queryVector(text: string): Promise<ModelVector | undefined>
   passageVector(text: string): Promise<ModelVector | undefined>
+  /** One vector per text, in order, from one model call; undefined when embeddings are off or fail. */
+  passageVectors(texts: string[]): Promise<Float32Array[] | undefined>
   /** Embeds, in the background, every memory lacking a vector from the configured model. */
   kick(): void
   /** Resolves when the model load has settled and no backfill is running. */
@@ -42,6 +44,17 @@ export function createEmbeddingWorker({
     try {
       const [vector] = await embedder.embed([text], kind)
       return vector ? { model, vector } : undefined
+    } catch (error) {
+      log.warn('embedding failed, falling back to full-text only', { error: String(error) })
+      return undefined
+    }
+  }
+
+  async function passageVectors(texts: string[]) {
+    if (!embedder) return undefined
+    try {
+      const vectors = await embedder.embed(texts, 'passage')
+      return vectors.length === texts.length ? vectors : undefined
     } catch (error) {
       log.warn('embedding failed, falling back to full-text only', { error: String(error) })
       return undefined
@@ -106,6 +119,7 @@ export function createEmbeddingWorker({
     start,
     queryVector: (text) => vectorFor(text, 'query'),
     passageVector: (text) => vectorFor(text, 'passage'),
+    passageVectors,
     kick,
     whenIdle,
     stop,
