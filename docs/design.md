@@ -123,7 +123,10 @@ The embedding model cache lives apart, under `SATCHEL_MODELS` (default `./models
 The server creates `repo/` (with `git init`, an empty `core.md` and `topics.yaml`) on
 first start. Every write through the server is one git commit, authored as
 `satchel <satchel@localhost>`, with the client name in the message. The owner may edit
-files directly; the server notices (file watch plus a rescan at startup) and reindexes.
+files directly; the server notices (a watcher on each directory of the repo, plus a rescan at
+startup) and reindexes. Directories are watched one by one, not with Node's recursive watch:
+on Linux that one stops seeing a file after its first replacement by rename (`sed -i`, most
+editors, `git reset`).
 Direct edits are not auto-committed.
 
 ### Memory file
