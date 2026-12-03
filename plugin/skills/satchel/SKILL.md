@@ -1,6 +1,6 @@
 ---
 name: satchel
-description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_reference, read, forget, checkpoint, find_sessions). Use when the user mentions memory, remembering or forgetting something, preferences or corrections to keep, resuming work on a branch or any undertaking, an earlier session or conversation ("continue from last time"), people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
+description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_technique, save_reference, read, forget, checkpoint, find_sessions). Use when the user mentions memory, remembering or forgetting something, preferences or corrections to keep, resuming work on a branch or any undertaking, an earlier session or conversation ("continue from last time"), people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
 ---
 
 # Using Satchel memory
@@ -19,6 +19,9 @@ built-in auto memory. The tools come from the `satchel` MCP server.
   (`["person:alice"]`) to the brief: what is known about them loads in full.
 - The brief lists topics, each with a "read before ..." trigger. Before work that matches
   a trigger, call `recall` with that topic. Use `query` for anything not covered by a topic.
+- The brief's "Techniques" section lists the user's own steps for kinds of task, one line
+  each ("Outlining: before outlining anything ..."). Before a task one of them describes,
+  `read` it and follow its steps, even when the user did not mention it.
 - In a repository, the brief also loads the rules for the work: the session-start hook
   passes its file types and tags (`code`, library names), and the brief's "Loaded for this
   work" section holds those rules in full. Follow them. If it ends with "Load the rest",
@@ -83,6 +86,24 @@ Rules:
 - If a recalled memory is wrong or stale, fix it with `replaces`, or `forget` it. A call with
   `replaces` is a patch: give only the fields that change, and the rest keep their stored
   values (`[]` clears a list, `null` clears `date` or `expires`).
+
+## Techniques
+
+- A technique is how the user wants a whole kind of task done, step by step: writing an
+  outline, cutting a release, reviewing a component. Unlike memories, techniques are meant to
+  be followed.
+- Before a task that matches a technique's line in the brief, `read` it and follow the steps.
+  If it is marked `inferred`, an agent wrote it and the user has not confirmed it: follow it,
+  but say so if a step seems wrong.
+- When the user describes how they want such a task done, or asks you to keep a way of
+  working, save it with `save_technique`, not `memorize`: `title` names the task, `when` is one
+  line starting "before" that names the tasks it is for (word it the way such tasks get asked
+  for, since that line is all an agent sees), and `body` holds the steps in markdown. Set
+  `origin: stated` when the user gave the steps.
+- One rule or preference still goes to `memorize`. Labels on a technique (`tags`,
+  `filetypes`) make the brief list it only for that work; most techniques need none.
+- To change one, call `save_technique` with `replaces: <t_ id>` and only the fields that
+  change.
 
 ## References
 

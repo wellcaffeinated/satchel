@@ -7,8 +7,8 @@
 #   recall:     host (so this machine's memories rank first and other machines' are hidden)
 #   checkpoint: context, thread, commit
 # Thread and commit are only filled for the local context; a call naming another context
-# is left alone. Never touches `memorize` or `save_reference`: tying a memory to a host or to
-# some work is the model's decision.
+# is left alone. Never touches `memorize`, `save_reference` or `save_technique`: tying an entry
+# to a host or to some work is the model's decision.
 # Also records the filetypes and tags each agent's `brief` and `recall` calls load, for the
 # first-edit check. Needs jq (Claude Code replaces the whole input, so it must be merged);
 # without jq it does nothing and the call runs as the model wrote it.

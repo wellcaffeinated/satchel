@@ -30,6 +30,9 @@ import {
   SESSIONS_DEFAULT_LIMIT,
   SESSIONS_MAX_LIMIT,
   TAG_PATTERN,
+  TECHNIQUE_MAX_CHARS,
+  TECHNIQUE_TITLE_MAX_CHARS,
+  TECHNIQUE_WHEN_MAX_CHARS,
   THREAD_MAX_CHARS,
   TOPIC_NAME_MAX_CHARS,
   TOPIC_NAME_PATTERN,
@@ -37,7 +40,8 @@ import {
 } from '../config.ts'
 
 const MEMORY_ID_PATTERN = /^[mcrs]_[a-z0-9]{8}$/
-const MEMORY_OR_REFERENCE_ID_PATTERN = /^[mr]_[a-z0-9]{8}$/
+const READABLE_ID_PATTERN = /^[mrt]_[a-z0-9]{8}$/
+const FORGETTABLE_ID_PATTERN = /^[mcrst]_[a-z0-9]{8}$/
 const COMMIT_PATTERN = /^\S+$/
 const QUERY_MAX_CHARS = 500
 const TIME_MAX_CHARS = 40
@@ -256,14 +260,17 @@ export const memorizeShape = {
 export const forgetShape = {
   id: z
     .string()
-    .regex(MEMORY_ID_PATTERN, 'id looks like m_xxxxxxxx, r_xxxxxxxx, c_xxxxxxxx or s_xxxxxxxx'),
+    .regex(
+      FORGETTABLE_ID_PATTERN,
+      'id looks like m_xxxxxxxx, r_xxxxxxxx, t_xxxxxxxx, c_xxxxxxxx or s_xxxxxxxx',
+    ),
 }
 
 export const readShape = {
   id: z
     .string()
-    .regex(MEMORY_OR_REFERENCE_ID_PATTERN, 'id looks like r_xxxxxxxx or m_xxxxxxxx')
-    .describe('A reference (r_...) or memory (m_...) id'),
+    .regex(READABLE_ID_PATTERN, 'id looks like r_xxxxxxxx, t_xxxxxxxx or m_xxxxxxxx')
+    .describe('A reference (r_...), technique (t_...) or memory (m_...) id'),
 }
 
 export const saveReferenceShape = {
@@ -307,6 +314,42 @@ export const saveReferenceShape = {
     .regex(/^r_[a-z0-9]{8}$/)
     .optional()
     .describe('Id of a reference to update in place. Fields left out keep their stored values'),
+}
+
+export const saveTechniqueShape = {
+  title: z
+    .string()
+    .min(1)
+    .max(TECHNIQUE_TITLE_MAX_CHARS)
+    .optional()
+    .describe('The task, in a few words, e.g. "Outlining". Required unless replaces is given'),
+  when: z
+    .string()
+    .min(1)
+    .max(TECHNIQUE_WHEN_MAX_CHARS)
+    .optional()
+    .describe(
+      'One line naming the tasks it is for, starting "before", e.g. "before outlining anything: a document, a plan, a talk". The brief lists the technique by this line. Required unless replaces is given',
+    ),
+  body: z
+    .string()
+    .min(1)
+    .max(TECHNIQUE_MAX_CHARS)
+    .optional()
+    .describe('The steps, in markdown. Required unless replaces is given'),
+  origin: memorizeShape.origin,
+  scope: memorizeShape.scope,
+  context: memorizeShape.context,
+  host: memorizeShape.host,
+  filetypes: memorizeShape.filetypes,
+  tags: memorizeShape.tags,
+  about: aboutLabel.optional(),
+  expires: memorizeShape.expires,
+  replaces: z
+    .string()
+    .regex(/^t_[a-z0-9]{8}$/)
+    .optional()
+    .describe('Id of a technique to update in place. Fields left out keep their stored values'),
 }
 
 export const checkpointShape = {
@@ -426,6 +469,7 @@ export const memorizeSchema = z.object(memorizeShape)
 export const forgetSchema = z.object(forgetShape)
 export const readSchema = z.object(readShape)
 export const saveReferenceSchema = z.object(saveReferenceShape)
+export const saveTechniqueSchema = z.object(saveTechniqueShape)
 export const checkpointSchema = z.object(checkpointShape)
 export const reviewSchema = z.object(reviewShape)
 export const logSessionSchema = z.object(logSessionShape)
@@ -437,6 +481,7 @@ export type MemorizeArgs = z.infer<typeof memorizeSchema>
 export type ForgetArgs = z.infer<typeof forgetSchema>
 export type ReadArgs = z.infer<typeof readSchema>
 export type SaveReferenceArgs = z.infer<typeof saveReferenceSchema>
+export type SaveTechniqueArgs = z.infer<typeof saveTechniqueSchema>
 export type CheckpointArgs = z.infer<typeof checkpointSchema>
 export type ReviewArgs = z.infer<typeof reviewSchema>
 export type LogSessionArgs = z.infer<typeof logSessionSchema>

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { Checkpoint, Memory } from '../types.ts'
-import { createRenderer, fitCore, renderCoreEntry, USAGE_RULES } from './render.ts'
+import type { Checkpoint, Memory, TechniqueSummary } from '../types.ts'
+import {
+  createRenderer,
+  fitCore,
+  fitTechniques,
+  renderCoreEntry,
+  renderTechniqueLine,
+  USAGE_RULES,
+} from './render.ts'
 
 const MEMORY: Memory = {
   id: 'm_01hzx3k9',
@@ -286,5 +293,71 @@ describe('renderBrief', () => {
       },
     })
     expect(empty).toContain('## Loaded about person:bob\nNothing is recorded about them yet.')
+  })
+})
+
+describe('techniques', () => {
+  const technique = (overrides: Partial<TechniqueSummary> = {}): TechniqueSummary => ({
+    id: 't_aaaaaaaa',
+    title: 'Outlining',
+    when: 'before outlining anything',
+    origin: 'stated',
+    scope: 'global',
+    created: '2026-11-12T18:04:00Z',
+    updated: '2026-11-12T18:04:00Z',
+    source: 'claude-code',
+    ...overrides,
+  })
+
+  it('is one line, with details only when they set it apart', () => {
+    expect(renderTechniqueLine(technique())).toBe(
+      '- t_aaaaaaaa Outlining: before outlining anything',
+    )
+    expect(
+      renderTechniqueLine(
+        technique({ origin: 'inferred', scope: 'context', context: 'app', tags: ['svelte'] }),
+      ),
+    ).toBe(
+      '- t_aaaaaaaa Outlining: before outlining anything [context app | inferred | tags: svelte]',
+    )
+    expect(renderTechniqueLine(technique({ when: 'before\nsneaking a line in' }))).not.toContain(
+      '\n',
+    )
+  })
+
+  it('fits the brief section in order and names the ones cut', () => {
+    const many = ['a', 'b', 'c'].map((letter) =>
+      technique({ id: `t_${letter.repeat(8)}`, when: letter.repeat(200) }),
+    )
+    const view = fitTechniques({ techniques: many, maxChars: 600 })
+    expect(view.shown.map((t) => t.id)).toEqual(['t_aaaaaaaa', 't_bbbbbbbb'])
+    expect(view.overflow.map((t) => t.id)).toEqual(['t_cccccccc'])
+    const text = renderBrief({
+      core: { text: 'Prefer pnpm.', shown: [], overflow: [] },
+      techniques: view,
+      topics: [],
+      contextMemoryCount: 0,
+      hosts: [],
+      labels: { filetypes: [], tags: [], about: [] },
+      recent: [],
+      checkpoints: [],
+    })
+    expect(text).toContain("Past this section's size limit: t_cccccccc")
+    expect(
+      renderBrief({
+        ...{ core: { text: '', shown: [], overflow: [] } },
+        topics: [],
+        contextMemoryCount: 0,
+        hosts: [],
+        labels: { filetypes: [], tags: [], about: [] },
+        recent: [],
+        checkpoints: [],
+      }),
+    ).not.toContain('## Techniques')
+  })
+
+  it('tells the reader to follow techniques, unlike memories', () => {
+    expect(USAGE_RULES).toContain('`read` that technique and follow its steps')
+    expect(USAGE_RULES).toContain('Techniques are the exception')
   })
 })
