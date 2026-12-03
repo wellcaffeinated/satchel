@@ -16,6 +16,9 @@ import {
   REFERENCE_MAX_CHARS,
   REFERENCE_TITLE_MAX_CHARS,
   TAG_PATTERN,
+  TECHNIQUE_MAX_CHARS,
+  TECHNIQUE_TITLE_MAX_CHARS,
+  TECHNIQUE_WHEN_MAX_CHARS,
   TOPIC_NAME_MAX_CHARS,
   TOPIC_NAME_PATTERN,
   TRIGGER_MAX_CHARS,
@@ -26,10 +29,13 @@ import {
   type Memory,
   type MemoryKind,
   type MemoryOrigin,
+  type Placement,
   type Reference,
   SatchelError,
   type SaveReferenceInput,
+  type SaveTechniqueInput,
   type Scope,
+  type Technique,
 } from '../types.ts'
 import { normaliseTime } from './time.ts'
 
@@ -54,20 +60,20 @@ export interface ValidMemoryFields {
   topicTrigger?: string
 }
 
-export interface ValidReferenceFields {
+export interface ValidReferenceFields extends Placement {
   title: string
   description: string
   content: string
   format: string
   topic: string
-  scope: Scope
-  context?: string
-  host?: string
-  filetypes?: string[]
-  tags?: string[]
-  about?: string[]
-  expires?: string
   topicTrigger?: string
+}
+
+export interface ValidTechniqueFields extends Placement {
+  title: string
+  when: string
+  body: string
+  origin: MemoryOrigin
 }
 
 export interface ValidCheckpointFields {
@@ -302,6 +308,37 @@ function validateContent(content: string | undefined): string {
   return content.replace(/\r\n/g, '\n').replace(/^\n+|\s+$/g, '')
 }
 
+/** Scope, labels and expiry, checked the same way for references and techniques. */
+function placementFields(input: {
+  scope?: Scope
+  context?: string
+  host?: string
+  filetypes?: string[]
+  tags?: string[]
+  about?: string[]
+  expires?: string | null
+}): Placement {
+  const expires = timeField(input.expires, 'expires')
+  return {
+    ...scopeFields(input),
+    ...labelFields(input),
+    ...(expires === undefined ? {} : { expires }),
+  }
+}
+
+/** A stored entry's placement as the input that would recreate it. */
+function placementAsInput(placed: Placement): Placement {
+  return {
+    scope: placed.scope,
+    context: placed.context,
+    host: placed.host,
+    filetypes: placed.filetypes,
+    tags: placed.tags,
+    about: placed.about,
+    expires: placed.expires,
+  }
+}
+
 function referenceAsInput(reference: Reference): Omit<SaveReferenceInput, 'source'> {
   return {
     title: reference.title,
@@ -309,13 +346,7 @@ function referenceAsInput(reference: Reference): Omit<SaveReferenceInput, 'sourc
     content: reference.content,
     format: reference.format,
     topic: reference.topic,
-    scope: reference.scope,
-    context: reference.context,
-    host: reference.host,
-    filetypes: reference.filetypes,
-    tags: reference.tags,
-    about: reference.about,
-    expires: reference.expires,
+    ...placementAsInput(reference),
   }
 }
 
@@ -324,7 +355,6 @@ export function validateReference(
   existing?: Reference,
 ): ValidReferenceFields {
   const merged = existing ? { ...referenceAsInput(existing), ...given(input) } : input
-  const expires = timeField(merged.expires, 'expires')
   return {
     title: requireText(merged.title?.replace(/\s+/g, ' '), 'title', REFERENCE_TITLE_MAX_CHARS),
     description: requireText(
@@ -335,12 +365,39 @@ export function validateReference(
     content: validateContent(merged.content),
     format: validateFormat(merged.format),
     topic: validateTopicName(merged.topic ?? ''),
-    ...scopeFields(merged),
-    ...labelFields(merged),
-    ...(expires === undefined ? {} : { expires }),
+    ...placementFields(merged),
     ...(merged.topicTrigger === undefined
       ? {}
       : { topicTrigger: validateTrigger(merged.topicTrigger) }),
+  }
+}
+
+function validateTechniqueBody(body: string | undefined): string {
+  const trimmed = body?.replace(/\r\n/g, '\n').trim() ?? ''
+  return requireText(trimmed, 'body', TECHNIQUE_MAX_CHARS)
+}
+
+function techniqueAsInput(technique: Technique): Omit<SaveTechniqueInput, 'source'> {
+  return {
+    title: technique.title,
+    when: technique.when,
+    body: technique.body,
+    origin: technique.origin,
+    ...placementAsInput(technique),
+  }
+}
+
+export function validateTechnique(
+  input: SaveTechniqueInput,
+  existing?: Technique,
+): ValidTechniqueFields {
+  const merged = existing ? { ...techniqueAsInput(existing), ...given(input) } : input
+  return {
+    title: requireText(merged.title?.replace(/\s+/g, ' '), 'title', TECHNIQUE_TITLE_MAX_CHARS),
+    when: requireText(merged.when?.replace(/\s+/g, ' '), 'when', TECHNIQUE_WHEN_MAX_CHARS),
+    body: validateTechniqueBody(merged.body),
+    origin: oneOf(merged.origin, MEMORY_ORIGINS, 'origin', DEFAULT_MEMORY_ORIGIN),
+    ...placementFields(merged),
   }
 }
 

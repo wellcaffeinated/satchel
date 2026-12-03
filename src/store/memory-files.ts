@@ -6,7 +6,17 @@ import {
   MEMORY_KINDS,
   MEMORY_ORIGINS,
 } from '../config.ts'
-import type { Checkpoint, Memory, MemoryKind, MemoryOrigin, Reference, Scope } from '../types.ts'
+import type {
+  Checkpoint,
+  Memory,
+  MemoryKind,
+  MemoryOrigin,
+  Placement,
+  Reference,
+  Scope,
+  Stamp,
+  Technique,
+} from '../types.ts'
 import {
   optionalFlag,
   optionalString,
@@ -18,7 +28,7 @@ import {
 import { normaliseTime } from './time.ts'
 
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567'
-const ID_PATTERN = /^[mcrs]_[a-z2-7]{8}$/
+const ID_PATTERN = /^[mcrst]_[a-z2-7]{8}$/
 const UNFENCED_FORMAT = 'markdown'
 const MIN_FENCE = 3
 
@@ -36,8 +46,11 @@ export function isValidId(id: string): boolean {
   return ID_PATTERN.test(id)
 }
 
-/** What an id's first letter says it names: memory, checkpoint, reference, session log entry. */
-export type IdPrefix = 'm' | 'c' | 'r' | 's'
+/**
+ * What an id's first letter says it names: memory, checkpoint, reference, session log entry,
+ * technique.
+ */
+export type IdPrefix = 'm' | 'c' | 'r' | 's' | 't'
 
 export function randomId(prefix: IdPrefix, randomBytes: Uint8Array): string {
   const chars = [...randomBytes.slice(0, 8)].map((byte) => ID_ALPHABET[byte % ID_ALPHABET.length])
@@ -101,6 +114,25 @@ function parseOrigin(data: Record<string, unknown>): MemoryOrigin {
   const origin = ORIGIN_BY_NAME.get(raw)
   if (!origin) throw new Error(`invalid origin "${raw}"`)
   return origin
+}
+
+/** Scope, labels and expiry, as memories, references and techniques all store them. */
+function parsePlacement(data: Record<string, unknown>): Placement {
+  const expires = parseTime(data, 'expires')
+  return {
+    ...parseScope(data),
+    ...parseLabels(data),
+    ...(expires === undefined ? {} : { expires }),
+  }
+}
+
+function parseStamp(data: Record<string, unknown>): Stamp {
+  const created = requiredString(data, 'created')
+  return {
+    created,
+    updated: optionalString(data, 'updated') ?? created,
+    source: optionalString(data, 'source') ?? 'unknown',
+  }
 }
 
 export function parseMemory(raw: string): Memory {
@@ -214,22 +246,28 @@ function unfencedContent(body: string, format: string): string {
 export function parseReference(raw: string): Reference {
   const { data, body } = parseFrontmatter(raw)
   const format = optionalString(data, 'format') ?? UNFENCED_FORMAT
-  const created = requiredString(data, 'created')
-  const expires = parseTime(data, 'expires')
   return {
     id: requireId(data, 'r'),
     topic: requiredString(data, 'topic'),
     title: requiredString(data, 'title'),
     description: optionalString(data, 'description') ?? '',
-    ...parseScope(data),
-    ...parseLabels(data),
-    ...(expires === undefined ? {} : { expires }),
+    ...parsePlacement(data),
     format,
-    created,
-    updated: optionalString(data, 'updated') ?? created,
-    source: optionalString(data, 'source') ?? 'unknown',
+    ...parseStamp(data),
     content: unfencedContent(body, format),
   }
+}
+
+function placementData(placed: Placement) {
+  return {
+    ...scopeData(placed),
+    ...labelData(placed),
+    ...(placed.expires === undefined ? {} : { expires: placed.expires }),
+  }
+}
+
+function stampData(stamped: Stamp) {
+  return { created: stamped.created, updated: stamped.updated, source: stamped.source }
 }
 
 export function renderReference(reference: Reference): string {
@@ -239,14 +277,38 @@ export function renderReference(reference: Reference): string {
       topic: reference.topic,
       title: reference.title,
       description: reference.description,
-      ...scopeData(reference),
-      ...labelData(reference),
-      ...(reference.expires === undefined ? {} : { expires: reference.expires }),
+      ...placementData(reference),
       format: reference.format,
-      created: reference.created,
-      updated: reference.updated,
-      source: reference.source,
+      ...stampData(reference),
     },
     body: fencedBody(reference.content, reference.format),
+  })
+}
+
+export function parseTechnique(raw: string): Technique {
+  const { data, body } = parseFrontmatter(raw)
+  if (body === '') throw new Error('empty technique body')
+  return {
+    id: requireId(data, 't'),
+    title: requiredString(data, 'title'),
+    when: requiredString(data, 'when'),
+    origin: parseOrigin(data),
+    ...parsePlacement(data),
+    ...parseStamp(data),
+    body,
+  }
+}
+
+export function renderTechnique(technique: Technique): string {
+  return renderFrontmatter({
+    data: {
+      id: technique.id,
+      title: technique.title,
+      when: technique.when,
+      origin: technique.origin,
+      ...placementData(technique),
+      ...stampData(technique),
+    },
+    body: technique.body,
   })
 }

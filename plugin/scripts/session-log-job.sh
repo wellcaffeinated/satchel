@@ -182,7 +182,7 @@ Pass no other arguments: the rest is filled in for you. Then reply with the sing
 
 # Satchel's other writing tools, under both names the server's tools can have. The run is in
 # dontAsk mode, but a user's allow rules still apply to it, and the transcript is untrusted.
-SATCHEL_WRITE_TOOLS="memorize forget save_reference checkpoint"
+SATCHEL_WRITE_TOOLS="memorize forget save_reference save_technique checkpoint"
 disallowed_tools() {
   for tool in $SATCHEL_WRITE_TOOLS; do
     printf 'mcp__satchel__%s mcp__plugin_satchel_satchel__%s ' "$tool" "$tool"
