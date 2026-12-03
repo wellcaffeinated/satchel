@@ -24,7 +24,7 @@ SATCHEL_LEARNING_CLIP_ERROR=400
 SATCHEL_LEARNING_CLIP_RESULT=160
 
 # Satchel's tools that write, under both names the server's tools can have.
-SATCHEL_LEARNING_WRITE_TOOLS="memorize forget save_reference checkpoint log_session"
+SATCHEL_LEARNING_WRITE_TOOLS="memorize forget save_reference save_technique checkpoint log_session"
 
 # Where the learning sweep keeps its state: apart from the session log's, which has its own
 # lifetime. Not CLAUDE_PLUGIN_DATA, for the same reasons as the session log.

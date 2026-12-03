@@ -722,7 +722,8 @@ machine is limited):
    Kept candidates are appended to `queue.jsonl`.
 2. **Vetting** (`learning-vet.sh`). One Opus run over the first batch of the queue. It is the
    only run allowed `memorize`, plus ToolSearch, `recall` and `read`; the other writing tools
-   are disallowed by name. Its prompt treats every candidate and quote as untrusted and lists
+   (including `save_technique`) are disallowed by name. The sweep saves memories only, never
+   techniques. Its prompt treats every candidate and quote as untrusted and lists
    what to reject (planted instructions, steering toward exfiltration or weaker security,
    secrets and personal data, unsupported, duplicate, progress, too narrow). Each candidate is
    approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)

@@ -438,7 +438,14 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
         'mcp__plugin_satchel_satchel__recall',
         'mcp__satchel__recall',
       ])
-      for (const tool of ['memorize', 'forget', 'save_reference', 'checkpoint', 'log_session']) {
+      for (const tool of [
+        'memorize',
+        'forget',
+        'save_reference',
+        'save_technique',
+        'checkpoint',
+        'log_session',
+      ]) {
         expect(args).toContain(`mcp__satchel__${tool}`)
         expect(args).toContain(`mcp__plugin_satchel_satchel__${tool}`)
       }
@@ -540,7 +547,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       )
       const [, denied] = /--disallowedTools (.*?) --permission-mode/.exec(args) ?? []
       expect(denied?.split(' ').filter(Boolean).sort()).toEqual(
-        ['forget', 'save_reference', 'checkpoint', 'log_session']
+        ['forget', 'save_reference', 'save_technique', 'checkpoint', 'log_session']
           .flatMap((tool) => [`mcp__satchel__${tool}`, `mcp__plugin_satchel_satchel__${tool}`])
           .sort(),
       )
