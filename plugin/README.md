@@ -29,7 +29,8 @@ Connects Claude Code to a Satchel memory server so the agent uses it without bei
 - **Session log** (Stop and SessionEnd hooks): records what each session was for, so a later
   session can find it with `find_sessions` before reading any transcript. See "Session log"
   below.
-- **Skill** `satchel`: when to `recall`, `memorize`, `save_reference` and `checkpoint`.
+- **Skill** `satchel`: when to `recall`, `memorize`, `save_reference`, `save_technique` and
+  `checkpoint`, and to read a technique before the task it is for.
 
 ## Why the hooks only prompt
 
@@ -68,7 +69,7 @@ session id, machine, context, branch, transcript path and times.
   `SATCHEL_SESSION_LOG_MODEL` (`claude-haiku-5-5`), a short system prompt and the previous
   summary. That run is meant to use only ToolSearch and `log_session`:
   `--permission-mode dontAsk` denies every tool that is not allowed, and Satchel's other
-  writing tools (`memorize`, `forget`, `save_reference`, `checkpoint`) are disallowed
+  writing tools (`memorize`, `forget`, `save_reference`, `save_technique`, `checkpoint`) are disallowed
   outright. It is stopped after `SATCHEL_SESSION_LOG_TIMEOUT` (300 seconds; needs the
   `timeout` command, which stock macOS lacks). It saves no transcript of its own
   (`--no-session-persistence`) and
