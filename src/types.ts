@@ -10,43 +10,44 @@ export type MemoryKind = 'rule' | 'fact' | 'event' | 'preference'
 /** Where a memory came from: the owner's words, the agent's conclusion, or another system. */
 export type MemoryOrigin = 'stated' | 'inferred' | 'imported'
 
-export interface Memory {
-  id: string // "m_" + 8 base32 chars
-  topic: string
-  kind: MemoryKind
-  origin: MemoryOrigin
-  date?: string // the day an event happened or will happen; ISO 8601
-  expires?: string // after this the memory no longer applies; ISO 8601
-  about?: string[] // entities the memory concerns, "name" or "kind:name"; absent when empty
+/**
+ * Where an entry applies and which work it belongs to, shared by memories, references and
+ * techniques: scope, labels and expiry mean the same thing on all three.
+ */
+export interface Placement {
   scope: Scope
   context?: string // set when scope is "context": a project id or an undertaking
   host?: string // set when scope is "host"
   filetypes?: string[] // extensions without the dot; absent when empty
   tags?: string[] // lowercase kebab-case labels; absent when empty
-  core?: true // pinned into the core every brief shows; absent when not pinned
+  about?: string[] // entities the entry concerns, "name" or "kind:name"; absent when empty
+  expires?: string // after this the entry no longer applies; ISO 8601
+}
+
+/** When an entry was written and by which client. */
+export interface Stamp {
   created: string // ISO 8601 UTC
   updated: string
   source: string // client name of the writer
+}
+
+export interface Memory extends Placement, Stamp {
+  id: string // "m_" + 8 base32 chars
+  topic: string
+  kind: MemoryKind
+  origin: MemoryOrigin
+  date?: string // the day an event happened or will happen; ISO 8601
+  core?: true // pinned into the core every brief shows; absent when not pinned
   text: string
 }
 
 /** Verbatim material an agent consults or copies, found by title and description. */
-export interface Reference {
+export interface Reference extends Placement, Stamp {
   id: string // "r_" + 8 base32 chars
   topic: string
   title: string
   description: string // one line
-  scope: Scope
-  context?: string
-  host?: string
-  filetypes?: string[]
-  tags?: string[]
-  about?: string[]
-  expires?: string
   format: string // the content's language, e.g. "jsonc"; "markdown" is stored unfenced
-  created: string
-  updated: string
-  source: string
   content: string
 }
 
@@ -74,6 +75,54 @@ export interface SaveReferenceInput {
   topicTrigger?: string
   replaces?: string // id of a reference to update in place
   source: string
+}
+
+/**
+ * How the owner wants one kind of task done, step by step. Unlike a memory it is meant to be
+ * followed: `brief` lists each one by its `when` line, and an agent reads it before such a
+ * task. See docs/design.md "Techniques".
+ */
+export interface Technique extends Placement, Stamp {
+  id: string // "t_" + 8 base32 chars
+  title: string
+  when: string // one line: the tasks it is for, e.g. "before outlining anything"
+  origin: MemoryOrigin
+  body: string // the steps, markdown
+}
+
+/** A technique without its body, as listings show it. */
+export type TechniqueSummary = Omit<Technique, 'body'>
+
+/** Fields of a save; with `replaces`, the same patch rules as `SaveReferenceInput`. */
+export interface SaveTechniqueInput {
+  title?: string
+  when?: string
+  body?: string
+  origin?: MemoryOrigin // default "inferred"
+  scope?: Scope
+  context?: string
+  host?: string
+  filetypes?: string[]
+  tags?: string[]
+  about?: string[]
+  expires?: string | null
+  replaces?: string // id of a technique to update in place
+  source: string
+}
+
+/**
+ * Which techniques to list. Scope works as in recall. Given label lists describe the work: a
+ * technique that sets a label field is listed only when the request shares a value in it (an
+ * empty list shares none); a list left out does not filter. With `query`, only techniques
+ * whose title or `when` match it, best first.
+ */
+export interface TechniqueQuery {
+  query?: string
+  context?: string
+  host?: string
+  filetypes?: string[]
+  tags?: string[]
+  limit?: number // default TECHNIQUES_LISTED_MAX
 }
 
 /** Where work left off on one thread of one context. See docs/design.md. */
@@ -257,6 +306,7 @@ export interface CheckpointInput {
 export type Forgotten =
   | { kind: 'memory'; memory: Memory }
   | { kind: 'reference'; reference: ReferenceSummary }
+  | { kind: 'technique'; technique: TechniqueSummary }
   | { kind: 'checkpoint'; checkpoint: Checkpoint }
   | { kind: 'session'; session: SessionLog }
 
@@ -297,12 +347,19 @@ export interface Store {
   /** References matching a recall request, without content; at most REFERENCES_LISTED_MAX. */
   findReferences(input: RecallInput): Promise<ReferenceSummary[]>
   saveReference(input: SaveReferenceInput): Promise<Reference>
-  /** A memory or reference by id, expired or not. Throws SatchelError("not_found"). */
+  /** Live techniques the caller can see, best match first with a query, else local then by title. */
+  techniques(input: TechniqueQuery): Promise<TechniqueSummary[]>
+  saveTechnique(input: SaveTechniqueInput): Promise<Technique>
+  /** A memory, reference or technique by id, expired or not. Throws SatchelError("not_found"). */
   read(
     id: string,
-  ): Promise<{ kind: 'memory'; memory: Memory } | { kind: 'reference'; reference: Reference }>
+  ): Promise<
+    | { kind: 'memory'; memory: Memory }
+    | { kind: 'reference'; reference: Reference }
+    | { kind: 'technique'; technique: Technique }
+  >
   memorize(input: MemorizeInput): Promise<MemorizeResult>
-  /** Deletes a memory, reference, checkpoint or session log entry by id. Throws SatchelError("not_found"). */
+  /** Deletes a memory, reference, technique, checkpoint or session log entry by id. Throws SatchelError("not_found"). */
   forget(id: string, source: string): Promise<Forgotten>
   checkpoint(input: CheckpointInput): Promise<Checkpoint>
   /** Removes the checkpoint for a thread; no error when there is none. */

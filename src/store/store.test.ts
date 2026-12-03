@@ -137,6 +137,125 @@ describe('store', () => {
     })
   })
 
+  describe('techniques', () => {
+    const save = (
+      store: SatchelStore,
+      extra: Partial<Parameters<SatchelStore['saveTechnique']>[0]> = {},
+    ) =>
+      store.saveTechnique({
+        title: 'Outlining',
+        when: 'before outlining anything: a document, a plan, a talk',
+        body: '1. Explore first.\n2. Ask questions one at a time.\n3. Write a nested list.',
+        origin: 'stated',
+        source: 'test-client',
+        ...extra,
+      })
+    const ids = async (store: SatchelStore, input: Parameters<SatchelStore['techniques']>[0]) =>
+      (await store.techniques(input)).map((technique) => technique.id)
+
+    it('is stored as a plain markdown file, survives a rebuild, and reads back', async () => {
+      const first = await open()
+      const technique = await save(first)
+      expect(technique.id).toMatch(/^t_[a-z2-7]{8}$/)
+      const files = readdirSync(join(repoDir(), 'techniques'))
+      expect(files).toEqual([`outlining-${technique.id}.md`])
+      const raw = readFileSync(join(repoDir(), 'techniques', files[0] ?? ''), 'utf8')
+      expect(raw).toContain('when: "before outlining anything: a document, a plan, a talk"')
+      expect(raw).toContain('origin: stated')
+      expect(raw.endsWith('3. Write a nested list.\n')).toBe(true)
+      await first.close()
+      rmSync(join(dataDir(), 'index.sqlite'), { force: true })
+      const second = await open()
+      const back = await second.read(technique.id)
+      expect(back.kind === 'technique' && back.technique).toEqual(technique)
+      expect(git(repoDir(), 'status', '--porcelain').trim()).toBe('')
+    })
+
+    it("lists the global ones and the caller's own context and machine, local first", async () => {
+      const store = await open()
+      const global = await save(store, { title: 'Alpha' })
+      const here = await save(store, { title: 'Zulu', scope: 'context', context: 'app' })
+      await save(store, { title: 'Elsewhere', scope: 'context', context: 'other' })
+      const machine = await save(store, { title: 'Yankee', scope: 'host', host: 'box' })
+      expect(await ids(store, { context: 'app', host: 'box' })).toEqual([
+        machine.id,
+        here.id,
+        global.id,
+      ])
+      expect(await ids(store, {})).toEqual([global.id])
+    })
+
+    it('lists a labelled technique only for work that shares its labels', async () => {
+      const store = await open()
+      const plain = await save(store)
+      const svelte = await save(store, { title: 'Svelte components', tags: ['svelte'] })
+      expect(await ids(store, { tags: [], filetypes: [] })).toEqual([plain.id])
+      expect(await ids(store, { tags: ['code'], filetypes: ['ts'] })).toEqual([plain.id])
+      expect(await ids(store, { tags: ['svelte'], filetypes: [] })).toEqual([plain.id, svelte.id])
+      expect(await ids(store, {})).toEqual([plain.id, svelte.id])
+    })
+
+    it('is found by title or when, and kept apart from references', async () => {
+      const store = await open()
+      const technique = await save(store)
+      await store.saveReference({
+        title: 'Outline template',
+        description: 'a blank outline to copy',
+        content: '- section',
+        topic: 'writing',
+        topicTrigger: 'read before writing',
+        source: 'test-client',
+      })
+      expect(await ids(store, { query: 'outlining' })).toEqual([technique.id])
+      expect(await ids(store, { query: 'talk plan' })).toEqual([technique.id])
+      expect(await ids(store, { query: 'nested list' })).toEqual([])
+      const references = await store.findReferences({ query: 'outline' })
+      expect(references.map((reference) => reference.title)).toEqual(['Outline template'])
+      expect((await store.topics()).map((topic) => topic.name)).toEqual(['writing'])
+    })
+
+    it('replaces in place, moves its file with a new title, and is forgotten', async () => {
+      const store = await open()
+      const technique = await save(store, { origin: 'inferred' })
+      const updated = await save(store, {
+        title: 'Writing outlines',
+        origin: 'stated',
+        replaces: technique.id,
+      })
+      expect(updated).toMatchObject({ id: technique.id, created: technique.created })
+      expect(updated.body).toBe(technique.body)
+      expect(readdirSync(join(repoDir(), 'techniques'))).toEqual([
+        `writing-outlines-${technique.id}.md`,
+      ])
+      const gone = await store.forget(technique.id, 'c')
+      expect(gone).toMatchObject({ kind: 'technique' })
+      await expect(store.read(technique.id)).rejects.toMatchObject({ code: 'not_found' })
+      await expect(save(store, { replaces: 't_zzzzzzzz' })).rejects.toMatchObject({
+        code: 'not_found',
+      })
+      expect(git(repoDir(), 'status', '--porcelain').trim()).toBe('')
+    })
+
+    it('expires like a memory', async () => {
+      const store = await open({ now: () => new Date('2026-11-20T12:00:00Z') })
+      const old = await save(store, { expires: '2026-11-19' })
+      expect(await ids(store, {})).toEqual([])
+      expect(await store.sweepExpired()).toEqual([old.id])
+    })
+
+    it.each([
+      ['invalid', { body: '   ' }],
+      ['too_long', { body: 'x'.repeat(12_001) }],
+      ['too_long', { when: 'w'.repeat(301) }],
+      ['invalid', { title: '' }],
+      ['invalid', { origin: 'guessed' as 'stated' }],
+      ['invalid', { scope: 'context' as const }],
+    ] as const)('rejects bad input with %s', async (code, override) => {
+      const store = await open()
+      await expect(save(store, override)).rejects.toMatchObject({ code })
+    })
+  })
+
   describe('first start', () => {
     it('creates a git repo with core.md, topics.yaml and one initial commit', async () => {
       await open()

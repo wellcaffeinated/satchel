@@ -14,18 +14,22 @@ import type {
   MemoryKind,
   MemoryOrigin,
   MemoryUsage,
+  Placement,
   RecallLogInput,
   Reference,
   ReferenceSummary,
   Scope,
   SessionLog,
   SessionQuery,
+  Technique,
+  TechniqueQuery,
+  TechniqueSummary,
 } from '../types.ts'
 import { matchQueryFromTokens, tokenize, toMatchQuery } from './fts-query.ts'
 import { cosine, reciprocalRankFusion } from './rank.ts'
 import { CREATE_SESSION_TABLES, createSessionIndex, SESSION_TABLES } from './session-index.ts'
 
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 9
 /** Candidates taken from each ranked list before fusion. */
 const CANDIDATES_PER_LIST = 100
 /** Cosine below this is noise, not a paraphrase. Tuned against bge-small. */
@@ -46,14 +50,20 @@ const INDEX_TABLES = [
   'files',
   'memories',
   'labels',
-  'reference_docs',
-  'reference_docs_fts',
+  'documents',
+  'documents_fts',
   'checkpoints',
   'memories_fts',
   'vectors',
   ...SESSION_TABLES,
 ]
 
+// Tables of older schema versions, dropped by a rebuild so they do not linger.
+const RETIRED_TABLES = ['reference_docs', 'reference_docs_fts']
+
+// References and techniques share `documents`: both are a title, a one-line description
+// (a technique's is its `when`) and a body, placed and labelled like memories. `doc_type`
+// tells them apart; a technique has no topic ('') and a reference no origin (NULL).
 const CREATE_INDEX_TABLES = `
   CREATE TABLE files(path TEXT PRIMARY KEY, hash TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL);
   CREATE INDEX files_id ON files(id);
@@ -68,13 +78,15 @@ const CREATE_INDEX_TABLES = `
   CREATE TABLE labels(id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL);
   CREATE INDEX labels_id ON labels(id, kind);
   CREATE INDEX labels_value ON labels(kind, value);
-  CREATE TABLE reference_docs(
-    id TEXT PRIMARY KEY, topic TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+  CREATE TABLE documents(
+    id TEXT PRIMARY KEY, doc_type TEXT NOT NULL, topic TEXT NOT NULL, title TEXT NOT NULL,
+    description TEXT NOT NULL, origin TEXT,
     scope TEXT NOT NULL, context TEXT, host TEXT,
     filetypes TEXT NOT NULL, tags TEXT NOT NULL, about TEXT NOT NULL, expires TEXT, expires_at TEXT,
     format TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL, source TEXT NOT NULL,
     content TEXT NOT NULL);
-  CREATE VIRTUAL TABLE reference_docs_fts USING fts5(
+  CREATE INDEX documents_type ON documents(doc_type);
+  CREATE VIRTUAL TABLE documents_fts USING fts5(
     id UNINDEXED, title, description, topic, tokenize = 'porter unicode61');
   CREATE TABLE checkpoints(
     id TEXT PRIMARY KEY, context TEXT NOT NULL, thread TEXT NOT NULL, commit_hash TEXT,
@@ -155,6 +167,10 @@ export interface SearchIndex {
   getReference(id: string): Reference | undefined
   /** References matching the filter (and query, when given), without content. */
   findReferences(input: SearchFilter & { query?: string; limit: number }): ReferenceSummary[]
+  upsertTechnique(input: { path: string; hash: string; technique: Technique }): void
+  getTechnique(id: string): Technique | undefined
+  /** Live techniques the request can see (see TechniqueQuery), without their bodies. */
+  findTechniques(input: TechniqueQuery & { limit: number }): TechniqueSummary[]
   /** topic -> number of references. */
   referenceTopicCounts(): Map<string, number>
   findCheckpoint(context: string, thread: string): Checkpoint | undefined
@@ -194,7 +210,7 @@ export interface SearchIndex {
   activeContexts(since: string): string[]
   /** Pairs of live memories with vectors from `model` at least `minScore` apart, closest first. */
   vectorPairs(input: { model: string; minScore: number }): VectorPair[]
-  /** Memories and references whose `expires` has passed, with the files that hold them. */
+  /** Memories, references and techniques whose `expires` has passed, with their files. */
   expiredEntries(): { id: string; path: string }[]
   /** Drops and recreates every index table except recall_log. */
   rebuild(): void
@@ -319,6 +335,21 @@ function toReferenceSummary(row: Row): ReferenceSummary {
   }
 }
 
+function toTechniqueSummary(row: Row): TechniqueSummary {
+  const expires = optionalText(row, 'expires')
+  return {
+    id: text(row, 'id'),
+    title: text(row, 'title'),
+    when: text(row, 'description'),
+    origin: ORIGIN_BY_NAME.get(text(row, 'origin')) ?? DEFAULT_MEMORY_ORIGIN,
+    ...scopedAndLabelled(row),
+    ...(expires === undefined ? {} : { expires }),
+    created: text(row, 'created'),
+    updated: text(row, 'updated'),
+    source: text(row, 'source'),
+  }
+}
+
 function toCheckpoint(row: Row): Checkpoint {
   const commit = optionalText(row, 'commit_hash')
   return {
@@ -358,8 +389,24 @@ function blobToVector(value: SQLOutputValue | undefined): Float32Array {
   return new Float32Array(copy.buffer, 0, Math.floor(copy.byteLength / BYTES_PER_FLOAT))
 }
 
-type FileKind = 'memory' | 'reference' | 'checkpoint' | 'session'
-const FILE_KINDS: FileKind[] = ['memory', 'reference', 'checkpoint', 'session']
+type FileKind = 'memory' | 'reference' | 'technique' | 'checkpoint' | 'session'
+const FILE_KINDS: FileKind[] = ['memory', 'reference', 'technique', 'checkpoint', 'session']
+type DocType = 'reference' | 'technique'
+
+/** One row of `documents`: the columns a reference and a technique both fill. */
+interface DocumentRow extends Placement {
+  id: string
+  docType: DocType
+  topic: string
+  title: string
+  description: string
+  origin: string | null
+  format: string
+  created: string
+  updated: string
+  source: string
+  content: string
+}
 const FILE_KIND_BY_NAME = new Map<string, FileKind>(FILE_KINDS.map((kind) => [kind, kind]))
 
 const LABEL_KINDS = { filetypes: 'filetype', tags: 'tag', about: 'about' } as const
@@ -450,6 +497,29 @@ function filterClause(filter: SearchFilter, now: Moment): Clause {
   }
 }
 
+/**
+ * Live techniques the request can see: other contexts' and machines' are hidden, and for each
+ * label list the request gives, a technique that sets that field needs a shared value.
+ */
+function techniqueClause(request: TechniqueQuery, now: Moment): Clause {
+  const labelClauses = [
+    ...(request.filetypes === undefined
+      ? []
+      : [labelFieldClause(LABEL_KINDS.filetypes, request.filetypes)]),
+    ...(request.tags === undefined ? [] : [labelFieldClause(LABEL_KINDS.tags, request.tags)]),
+  ]
+  const clauses = [
+    liveClause(now),
+    { sql: "(m.scope != 'context' OR m.context = ?)", params: [request.context ?? null] },
+    { sql: "(m.scope != 'host' OR m.host = ?)", params: [request.host ?? null] },
+    ...labelClauses,
+  ]
+  return {
+    sql: clauses.map((clause) => clause.sql).join(' AND '),
+    params: clauses.flatMap((clause) => clause.params),
+  }
+}
+
 function prepareDatabase(db: DatabaseSync): DatabaseSync {
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA busy_timeout = 5000')
@@ -479,7 +549,9 @@ function addMissingRecallLogColumns(db: DatabaseSync): void {
 }
 
 function dropIndexTables(db: DatabaseSync): void {
-  for (const table of INDEX_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`)
+  for (const table of [...INDEX_TABLES, ...RETIRED_TABLES]) {
+    db.exec(`DROP TABLE IF EXISTS ${table}`)
+  }
 }
 
 function discardFile(path: string): void {
@@ -552,8 +624,8 @@ export function createSearchIndex({
     run('DELETE FROM memories_fts WHERE id = ?', [id])
     run('DELETE FROM vectors WHERE id = ?', [id])
     run('DELETE FROM checkpoints WHERE id = ?', [id])
-    run('DELETE FROM reference_docs WHERE id = ?', [id])
-    run('DELETE FROM reference_docs_fts WHERE id = ?', [id])
+    run('DELETE FROM documents WHERE id = ?', [id])
+    run('DELETE FROM documents_fts WHERE id = ?', [id])
     sessions.remove(id)
   }
 
@@ -632,76 +704,152 @@ export function createSearchIndex({
     }
   }
 
+  function upsertDocument({
+    path: filePath,
+    hash,
+    document,
+  }: {
+    path: string
+    hash: string
+    document: DocumentRow
+  }) {
+    transaction(() => {
+      claimId({ id: document.id, path: filePath })
+      removeRowsForId(document.id)
+      run('DELETE FROM files WHERE path = ?', [filePath])
+      run('INSERT INTO files(path, hash, kind, id) VALUES (?, ?, ?, ?)', [
+        filePath,
+        hash,
+        document.docType,
+        document.id,
+      ])
+      run(
+        `INSERT INTO documents(id, doc_type, topic, title, description, origin, scope, context,
+           host, filetypes, tags, about, expires, expires_at, format, created, updated, source,
+           content)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          document.id,
+          document.docType,
+          document.topic,
+          document.title,
+          document.description,
+          document.origin,
+          document.scope,
+          document.context ?? null,
+          document.host ?? null,
+          JSON.stringify(document.filetypes ?? []),
+          JSON.stringify(document.tags ?? []),
+          JSON.stringify(document.about ?? []),
+          document.expires ?? null,
+          instantOf(document.expires),
+          document.format,
+          document.created,
+          document.updated,
+          document.source,
+          document.content,
+        ],
+      )
+      run('INSERT INTO documents_fts(id, title, description, topic) VALUES (?, ?, ?, ?)', [
+        document.id,
+        document.title,
+        document.description,
+        document.topic,
+      ])
+      insertLabels(document)
+    })
+  }
+
   function upsertReference({
     path: filePath,
     hash,
     reference,
   }: Parameters<SearchIndex['upsertReference']>[0]) {
-    transaction(() => {
-      claimId({ id: reference.id, path: filePath })
-      removeRowsForId(reference.id)
-      run('DELETE FROM files WHERE path = ?', [filePath])
-      run('INSERT INTO files(path, hash, kind, id) VALUES (?, ?, ?, ?)', [
-        filePath,
-        hash,
-        'reference',
-        reference.id,
-      ])
-      run(
-        `INSERT INTO reference_docs(id, topic, title, description, scope, context, host, filetypes,
-           tags, about, expires, expires_at, format, created, updated, source, content)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          reference.id,
-          reference.topic,
-          reference.title,
-          reference.description,
-          reference.scope,
-          reference.context ?? null,
-          reference.host ?? null,
-          JSON.stringify(reference.filetypes ?? []),
-          JSON.stringify(reference.tags ?? []),
-          JSON.stringify(reference.about ?? []),
-          reference.expires ?? null,
-          instantOf(reference.expires),
-          reference.format,
-          reference.created,
-          reference.updated,
-          reference.source,
-          reference.content,
-        ],
-      )
-      run('INSERT INTO reference_docs_fts(id, title, description, topic) VALUES (?, ?, ?, ?)', [
-        reference.id,
-        reference.title,
-        reference.description,
-        reference.topic,
-      ])
-      insertLabels(reference)
+    upsertDocument({
+      path: filePath,
+      hash,
+      document: {
+        ...reference,
+        docType: 'reference',
+        origin: null,
+      },
+    })
+  }
+
+  function upsertTechnique({
+    path: filePath,
+    hash,
+    technique,
+  }: Parameters<SearchIndex['upsertTechnique']>[0]) {
+    upsertDocument({
+      path: filePath,
+      hash,
+      document: {
+        ...technique,
+        docType: 'technique',
+        topic: '',
+        description: technique.when,
+        format: 'markdown',
+        content: technique.body,
+      },
     })
   }
 
   function getReference(id: string): Reference | undefined {
-    const row = one('SELECT * FROM reference_docs WHERE id = ?', [id])
+    const row = one("SELECT * FROM documents WHERE id = ? AND doc_type = 'reference'", [id])
     return row ? { ...toReferenceSummary(row), content: text(row, 'content') } : undefined
   }
 
-  function findReferences(input: SearchFilter & { query?: string; limit: number }) {
-    const clause = liveFilter(input)
-    const match = input.query?.trim() ? toMatchQuery(input.query) : undefined
-    if (input.query?.trim() && !match) return []
+  function getTechnique(id: string): Technique | undefined {
+    const row = one("SELECT * FROM documents WHERE id = ? AND doc_type = 'technique'", [id])
+    return row ? { ...toTechniqueSummary(row), body: text(row, 'content') } : undefined
+  }
+
+  /** Documents of one type matching `clause`, by full-text rank when `query` is given. */
+  function findDocuments(input: {
+    docType: DocType
+    clause: Clause
+    query?: string
+    orderBy: string
+    limit: number
+  }): Row[] {
+    const { docType, clause, query, limit } = input
+    const match = query?.trim() ? toMatchQuery(query) : undefined
+    if (query?.trim() && !match) return []
+    const typed = `m.doc_type = '${docType}' AND ${clause.sql}`
     if (match) {
       return all(
-        `SELECT m.* FROM reference_docs_fts JOIN reference_docs m ON m.id = reference_docs_fts.id
-         WHERE reference_docs_fts MATCH ? AND ${clause.sql}
-         ORDER BY bm25(reference_docs_fts, 0, 2.0, 1.0, 0.5), m.id LIMIT ?`,
-        [match, ...clause.params, input.limit],
-      ).map(toReferenceSummary)
+        `SELECT m.* FROM documents_fts JOIN documents m ON m.id = documents_fts.id
+         WHERE documents_fts MATCH ? AND ${typed}
+         ORDER BY bm25(documents_fts, 0, 2.0, 1.0, 0.5), m.id LIMIT ?`,
+        [match, ...clause.params, limit],
+      )
     }
-    return all(
-      `SELECT m.* FROM reference_docs m WHERE ${clause.sql} ORDER BY m.topic, m.title, m.id LIMIT ?`,
-      [...clause.params, input.limit],
-    ).map(toReferenceSummary)
+    return all(`SELECT m.* FROM documents m WHERE ${typed} ORDER BY ${input.orderBy} LIMIT ?`, [
+      ...clause.params,
+      limit,
+    ])
+  }
+
+  function findReferences(input: SearchFilter & { query?: string; limit: number }) {
+    return findDocuments({
+      docType: 'reference',
+      clause: liveFilter(input),
+      query: input.query,
+      orderBy: 'm.topic, m.title, m.id',
+      limit: input.limit,
+    }).map(toReferenceSummary)
+  }
+
+  function findTechniques(input: TechniqueQuery & { limit: number }) {
+    return findDocuments({
+      docType: 'technique',
+      clause: techniqueClause(input, moment()),
+      query: input.query,
+      // The caller's own context and machine first: they are the most specific.
+      orderBy: "CASE WHEN m.scope = 'global' THEN 1 ELSE 0 END, m.title, m.id",
+      limit: input.limit,
+    }).map(toTechniqueSummary)
   }
 
   function upsertCheckpoint({
@@ -997,10 +1145,14 @@ export function createSearchIndex({
     upsertReference,
     getReference,
     findReferences,
+    upsertTechnique,
+    getTechnique,
+    findTechniques,
     referenceTopicCounts() {
       const live = liveClause(moment())
       const rows = all(
-        `SELECT topic, count(*) AS n FROM reference_docs m WHERE ${live.sql} GROUP BY topic`,
+        `SELECT topic, count(*) AS n FROM documents m WHERE m.doc_type = 'reference' AND ${live.sql}
+         GROUP BY topic`,
         live.params,
       )
       return new Map(rows.map((row) => [text(row, 'topic'), Number(row.n)]))
@@ -1115,7 +1267,7 @@ export function createSearchIndex({
         `SELECT f.id AS id, f.path AS path FROM files f JOIN memories m ON m.id = f.id
            WHERE NOT ${live.sql}
          UNION ALL
-         SELECT f.id AS id, f.path AS path FROM files f JOIN reference_docs m ON m.id = f.id
+         SELECT f.id AS id, f.path AS path FROM files f JOIN documents m ON m.id = f.id
            WHERE NOT ${live.sql}
          ORDER BY id`,
         [...live.params, ...live.params],

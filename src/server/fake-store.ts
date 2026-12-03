@@ -1,5 +1,5 @@
 // In-memory Store for server tests. Mirrors the contract in src/types.ts, nothing more.
-import { DEFAULT_MEMORY_KIND, DEFAULT_MEMORY_ORIGIN } from '../config.ts'
+import { DEFAULT_MEMORY_KIND, DEFAULT_MEMORY_ORIGIN, TECHNIQUES_LISTED_MAX } from '../config.ts'
 import {
   type Checkpoint,
   type CheckpointInput,
@@ -16,10 +16,14 @@ import {
   type ReferenceSummary,
   SatchelError,
   type SaveReferenceInput,
+  type SaveTechniqueInput,
   type SessionLog,
   type SessionQuery,
   type SimilarPair,
   type Store,
+  type Technique,
+  type TechniqueQuery,
+  type TechniqueSummary,
   type Topic,
 } from '../types.ts'
 
@@ -31,6 +35,7 @@ export interface FakeStoreSeed {
   topics?: Record<string, { trigger: string }>
   memories?: Memory[]
   references?: Reference[]
+  techniques?: Technique[]
   checkpoints?: Checkpoint[]
   sessions?: SessionLog[]
   /** What `usage` reports, whatever the window. */
@@ -47,6 +52,7 @@ export interface FakeStore extends Store {
   readonly recallLog: FakeRecallLogEntry[]
   readonly memories: Map<string, Memory>
   readonly references: Map<string, Reference>
+  readonly techniqueEntries: Map<string, Technique>
   readonly checkpointsByKey: Map<string, Checkpoint>
   /** By the client's session id. */
   readonly sessions: Map<string, SessionLog>
@@ -73,6 +79,13 @@ function matchesWork(memory: Labelled, work: Labelled): boolean {
     !own?.length || own.some((value) => asked?.includes(value))
   const labelled = Boolean(memory.filetypes?.length || memory.tags?.length)
   return labelled && field(memory.filetypes, work.filetypes) && field(memory.tags, work.tags)
+}
+
+/** A technique's labels: each field it sets must share a value with a list the request gives. */
+function matchesTechniqueLabels(technique: Labelled, request: Labelled): boolean {
+  const field = (own: string[] | undefined, asked: string[] | undefined) =>
+    asked === undefined || !own?.length || own.some((value) => asked.includes(value))
+  return field(technique.filetypes, request.filetypes) && field(technique.tags, request.tags)
 }
 
 /** Any shared entity is a match. */
@@ -119,6 +132,8 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
   const memories = new Map((seed.memories ?? []).map((m) => [m.id, m]))
   const references = new Map((seed.references ?? []).map((r) => [r.id, r]))
   const nextReferenceId = idGenerator('r')
+  const techniquesById = new Map((seed.techniques ?? []).map((t) => [t.id, t]))
+  const nextTechniqueId = idGenerator('t')
   const checkpointsByKey = new Map(
     (seed.checkpoints ?? []).map((c) => [checkpointKey(c.context, c.thread), c]),
   )
@@ -223,12 +238,62 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     return reference
   }
 
+  async function techniques(input: TechniqueQuery): Promise<TechniqueSummary[]> {
+    const words = input.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? []
+    const mentions = (t: Technique) =>
+      words.length === 0 || words.some((w) => `${t.title} ${t.when}`.toLowerCase().includes(w))
+    const visible = (t: Technique) =>
+      (t.scope !== 'context' || t.context === input.context) &&
+      (t.scope !== 'host' || t.host === input.host)
+    return [...techniquesById.values()]
+      .filter(isLive)
+      .filter(visible)
+      .filter(mentions)
+      .filter((t) => matchesTechniqueLabels(t, input))
+      .slice(0, input.limit ?? TECHNIQUES_LISTED_MAX)
+      .map(({ body: _body, ...summary }) => summary)
+  }
+
+  function techniqueAsInput(technique: Technique): Omit<SaveTechniqueInput, 'source'> {
+    const { id: _id, created: _created, updated: _updated, source: _source, ...rest } = technique
+    return rest
+  }
+
+  async function saveTechnique(input: SaveTechniqueInput): Promise<Technique> {
+    const previous = input.replaces ? techniquesById.get(input.replaces) : undefined
+    if (input.replaces && !previous) {
+      throw new SatchelError('not_found', `No technique ${input.replaces}.`)
+    }
+    const merged = previous ? { ...techniqueAsInput(previous), ...given(input) } : input
+    const technique: Technique = {
+      id: previous?.id ?? nextTechniqueId(),
+      title: requireField(merged.title, 'title'),
+      when: requireField(merged.when, 'when'),
+      origin: merged.origin ?? DEFAULT_MEMORY_ORIGIN,
+      scope: merged.scope ?? 'global',
+      ...(merged.scope === 'context' ? { context: merged.context } : {}),
+      ...(merged.scope === 'host' ? { host: merged.host } : {}),
+      ...listField('filetypes', merged.filetypes),
+      ...listField('tags', merged.tags),
+      ...listField('about', merged.about),
+      ...(merged.expires ? { expires: merged.expires } : {}),
+      created: previous?.created ?? FIXED_TIME,
+      updated: FIXED_TIME,
+      source: input.source,
+      body: requireField(merged.body, 'body'),
+    }
+    techniquesById.set(technique.id, technique)
+    return technique
+  }
+
   async function read(id: string) {
     const memory = memories.get(id)
     if (memory) return { kind: 'memory' as const, memory }
     const reference = references.get(id)
     if (reference) return { kind: 'reference' as const, reference }
-    throw new SatchelError('not_found', `No memory or reference ${id}.`)
+    const technique = techniquesById.get(id)
+    if (technique) return { kind: 'technique' as const, technique }
+    throw new SatchelError('not_found', `No memory, reference or technique ${id}.`)
   }
 
   async function logRecall({ ids, ...entry }: RecallLogInput) {
@@ -322,6 +387,11 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
       references.delete(id)
       return { kind: 'reference', reference }
     }
+    const technique = techniquesById.get(id)
+    if (technique) {
+      techniquesById.delete(id)
+      return { kind: 'technique', technique }
+    }
     const session = [...sessions.values()].find((entry) => entry.id === id)
     if (session) {
       sessions.delete(session.sessionId)
@@ -331,7 +401,7 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     if (found === undefined)
       throw new SatchelError(
         'not_found',
-        `No memory, reference, checkpoint or session log entry ${id}.`,
+        `No memory, reference, technique, checkpoint or session log entry ${id}.`,
       )
     checkpointsByKey.delete(found[0])
     return { kind: 'checkpoint', checkpoint: found[1] }
@@ -432,6 +502,7 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     recallLog,
     memories,
     references,
+    techniqueEntries: techniquesById,
     checkpointsByKey,
     sessions,
     closed: () => state.closed,
@@ -440,6 +511,8 @@ export function createFakeStore(seed: FakeStoreSeed = {}): FakeStore {
     recall,
     findReferences,
     saveReference,
+    techniques,
+    saveTechnique,
     read,
     logRecall,
     pinned,

@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { CORE_MAX_CHARS, EXPIRY_SWEEP_INTERVAL_MS, REFERENCES_LISTED_MAX } from '../config.ts'
+import {
+  CORE_MAX_CHARS,
+  EXPIRY_SWEEP_INTERVAL_MS,
+  REFERENCES_LISTED_MAX,
+  TECHNIQUES_LISTED_MAX,
+} from '../config.ts'
 import { createHuggingFaceLoader, type EmbedderLoader } from '../embed/index.ts'
 import { createSearchIndex, hashText, type SearchIndex } from '../index/index.ts'
 import { leadParagraph } from '../lead-paragraph.ts'
@@ -22,10 +27,13 @@ import {
   type ReferenceSummary,
   SatchelError,
   type SaveReferenceInput,
+  type SaveTechniqueInput,
   type SessionLog,
   type SessionQuery,
   type SimilarPair,
   type Store,
+  type Technique,
+  type TechniqueQuery,
   type Topic,
 } from '../types.ts'
 import { createEmbeddingWorker } from './embedding-worker.ts'
@@ -37,6 +45,7 @@ import {
   renderCheckpoint,
   renderMemory,
   renderReference,
+  renderTechnique,
 } from './memory-files.ts'
 import { type ScannedFile, scanRepo } from './repo-scan.ts'
 import { createRepoWatcher } from './repo-watcher.ts'
@@ -50,6 +59,7 @@ import {
   validateCheckpoint,
   validateMemorize,
   validateReference,
+  validateTechnique,
 } from './validation.ts'
 import { createWriteQueue } from './write-queue.ts'
 
@@ -82,7 +92,7 @@ export interface StoreOptions {
 export interface SatchelStore extends Store {
   /** Rescans the repo files now (the watcher does this on its own, debounced). */
   sync(): Promise<void>
-  /** Deletes expired memories and references now; returns their ids. Runs at start and daily. */
+  /** Deletes expired memories, references and techniques now; returns their ids. Runs at start and daily. */
   sweepExpired(): Promise<string[]>
   /** Resolves when the embedding model load has settled and background embedding is done. */
   embeddingsIdle(): Promise<void>
@@ -216,6 +226,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
         index.upsertMemory({ path: f.path, hash: f.hash, memory: f.memory }),
       reference: (f: Extract<ScannedFile, { kind: 'reference' }>) =>
         index.upsertReference({ path: f.path, hash: f.hash, reference: f.reference }),
+      technique: (f: Extract<ScannedFile, { kind: 'technique' }>) =>
+        index.upsertTechnique({ path: f.path, hash: f.hash, technique: f.technique }),
       checkpoint: (f: Extract<ScannedFile, { kind: 'checkpoint' }>) =>
         index.upsertCheckpoint({ path: f.path, hash: f.hash, checkpoint: f.checkpoint }),
       session: (f: Extract<ScannedFile, { kind: 'session' }>) =>
@@ -228,6 +240,7 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     try {
       if (file.kind === 'memory') return indexers.memory(file)
       if (file.kind === 'reference') return indexers.reference(file)
+      if (file.kind === 'technique') return indexers.technique(file)
       if (file.kind === 'checkpoint') return indexers.checkpoint(file)
       if (file.kind === 'session') return indexers.session(file)
       return indexers.malformed(file)
@@ -304,12 +317,25 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     return index.findReferences({ ...request, limit: REFERENCES_LISTED_MAX })
   }
 
+  async function techniques(input: TechniqueQuery) {
+    return index.findTechniques({
+      query: undefinedIfEmpty(input.query),
+      context: undefinedIfEmpty(input.context),
+      host: undefinedIfEmpty(input.host),
+      filetypes: input.filetypes,
+      tags: input.tags,
+      limit: input.limit ?? TECHNIQUES_LISTED_MAX,
+    })
+  }
+
   async function read(id: string) {
     const memory = index.getMemory(id)
     if (memory) return { kind: 'memory' as const, memory }
     const reference = index.getReference(id)
     if (reference) return { kind: 'reference' as const, reference }
-    throw new SatchelError('not_found', `No memory or reference with id "${id}".`)
+    const technique = index.getTechnique(id)
+    if (technique) return { kind: 'technique' as const, technique }
+    throw new SatchelError('not_found', `No memory, reference or technique with id "${id}".`)
   }
 
   async function logRecall(input: RecallLogInput) {
@@ -471,6 +497,28 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     return reference
   }
 
+  /**
+   * Writes a reference's or technique's file and indexes it. A changed title or topic gives
+   * it a new path, so the old file goes; returns that old path when it did.
+   */
+  async function writeDocumentFile(options: {
+    id: string
+    path: string
+    content: string
+    upsert: (hash: string) => void
+  }): Promise<string[]> {
+    const { id, path, content } = options
+    const oldPath = index.pathOfId(id)
+    await writeRepoFile(path, content)
+    const moved = oldPath !== undefined && oldPath !== path
+    if (moved) {
+      index.deleteByPath(oldPath)
+      await removeRepoFile(oldPath)
+    }
+    options.upsert(hashContent(content))
+    return moved ? [oldPath] : []
+  }
+
   async function saveReferenceLocked(input: SaveReferenceInput): Promise<Reference> {
     const replaced = input.replaces === undefined ? undefined : requireReference(input.replaces)
     const fields = validateReference(input, replaced)
@@ -496,21 +544,51 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       source,
       content: fields.content,
     }
-    const oldPath = replaced ? index.pathOfId(id) : undefined
     const path = `references/${fields.topic}/${slugifyBody(fields.title)}-${id}.md`
-    const content = renderReference(reference)
-    await writeRepoFile(path, content)
-    if (oldPath !== undefined && oldPath !== path) {
-      index.deleteByPath(oldPath)
-      await removeRepoFile(oldPath)
-    }
-    index.upsertReference({ path, hash: hashContent(content), reference })
-    const moved = oldPath !== undefined && oldPath !== path ? [oldPath] : []
+    const moved = await writeDocumentFile({
+      id,
+      path,
+      content: renderReference(reference),
+      upsert: (hash) => index.upsertReference({ path, hash, reference }),
+    })
     await repo.commit({
       paths: [path, ...moved, ...topicPaths],
       message: commitMessage(replaced ? 'update' : 'reference', `${id} in ${fields.topic}`, source),
     })
     return reference
+  }
+
+  function requireTechnique(id: string): Technique {
+    const technique = index.getTechnique(id)
+    if (!technique) throw new SatchelError('not_found', `No technique with id "${id}".`)
+    return technique
+  }
+
+  async function saveTechniqueLocked(input: SaveTechniqueInput): Promise<Technique> {
+    const replaced = input.replaces === undefined ? undefined : requireTechnique(input.replaces)
+    const fields = validateTechnique(input, replaced)
+    const source = cleanClientName(input.source)
+    const timestamp = formatTimestamp(now())
+    const id = replaced?.id ?? newId('t')
+    const technique: Technique = {
+      id,
+      ...fields,
+      created: replaced?.created ?? timestamp,
+      updated: timestamp,
+      source,
+    }
+    const path = `techniques/${slugifyBody(fields.title)}-${id}.md`
+    const moved = await writeDocumentFile({
+      id,
+      path,
+      content: renderTechnique(technique),
+      upsert: (hash) => index.upsertTechnique({ path, hash, technique }),
+    })
+    await repo.commit({
+      paths: [path, ...moved],
+      message: commitMessage(replaced ? 'update' : 'technique', `${id} ${fields.title}`, source),
+    })
+    return technique
   }
 
   /** What an id names, so forget can report it; undefined when nothing does. */
@@ -519,6 +597,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     if (memory) return { kind: 'memory', memory }
     const reference = index.getReference(id)
     if (reference) return { kind: 'reference', reference }
+    const technique = index.getTechnique(id)
+    if (technique) return { kind: 'technique', technique }
     const checkpoint = index.getCheckpoint(id)
     if (checkpoint) return { kind: 'checkpoint', checkpoint }
     const session = index.getSession(id)
@@ -532,7 +612,7 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     if (path === undefined || entry === undefined)
       throw new SatchelError(
         'not_found',
-        `No memory, reference, checkpoint or session log entry with id "${id}".`,
+        `No memory, reference, technique, checkpoint or session log entry with id "${id}".`,
       )
     await removeRepoFile(path)
     index.deleteByPath(path)
@@ -657,6 +737,8 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
     findReferences,
     read,
     saveReference: (input) => queue.run(() => saveReferenceLocked(input)),
+    techniques,
+    saveTechnique: (input) => queue.run(() => saveTechniqueLocked(input)),
     logRecall,
     pinned: async (filter) => index.pinned(filter),
     liveMemories: async () => index.liveMemories(),

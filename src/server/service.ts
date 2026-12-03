@@ -4,6 +4,8 @@ import {
   ABOUT_PATTERN,
   BRIEF_LOADED_MAX_CHARS,
   BRIEF_RECENT_SESSIONS_MAX,
+  BRIEF_TECHNIQUES_CONSIDERED_MAX,
+  BRIEF_TECHNIQUES_MAX_CHARS,
   CONTEXT_MAX_CHARS,
   CORE_MAX_CHARS,
   DEFAULT_THREAD,
@@ -22,12 +24,15 @@ import {
   checkpointCommit,
   createRenderer,
   fitCore,
+  fitTechniques,
   type LoadedAbout,
   type LoadedForWork,
   pageFooter,
   recallFooter,
   renderReferenceLine,
   renderReferenceList,
+  renderTechniqueLine,
+  renderTechniqueList,
   type WorkLabels,
 } from './render.ts'
 import { createReviewer } from './review.ts'
@@ -42,6 +47,7 @@ import type {
   RecallArgs,
   ReviewArgs,
   SaveReferenceArgs,
+  SaveTechniqueArgs,
 } from './schemas.ts'
 import { flattenLine } from './text.ts'
 
@@ -54,6 +60,7 @@ export interface SatchelService {
   recall(args: RecallArgs, client: string): Promise<string>
   memorize(args: MemorizeArgs, client: string): Promise<string>
   saveReference(args: SaveReferenceArgs, client: string): Promise<string>
+  saveTechnique(args: SaveTechniqueArgs, client: string): Promise<string>
   read(args: ReadArgs, client: string): Promise<string>
   forget(args: ForgetArgs, client: string): Promise<string>
   checkpoint(args: CheckpointArgs, client: string): Promise<string>
@@ -99,6 +106,17 @@ function assertNewReferenceFields(args: SaveReferenceArgs): void {
     throw new SatchelError(
       'invalid',
       `A new reference needs ${missing.map((field) => `\`${field}\``).join(', ')}; give \`replaces\` to update an existing one.`,
+    )
+  }
+}
+
+function assertNewTechniqueFields(args: SaveTechniqueArgs): void {
+  if (args.replaces !== undefined) return
+  const missing = (['title', 'when', 'body'] as const).filter((field) => args[field] === undefined)
+  if (missing.length > 0) {
+    throw new SatchelError(
+      'invalid',
+      `A new technique needs ${missing.map((field) => `\`${field}\``).join(', ')}; give \`replaces\` to update an existing one.`,
     )
   }
 }
@@ -150,6 +168,10 @@ function describeForgotten(gone: Forgotten): string {
     reference: () =>
       gone.kind === 'reference'
         ? `reference "${flattenLine(gone.reference.title, FORGOTTEN_SHOWN_CHARS)}"`
+        : '',
+    technique: () =>
+      gone.kind === 'technique'
+        ? `technique "${flattenLine(gone.technique.title, FORGOTTEN_SHOWN_CHARS)}"`
         : '',
     checkpoint: () =>
       gone.kind === 'checkpoint'
@@ -233,10 +255,27 @@ export function createSatchelService(options: {
     return { about, ...(await loadedPage(request, client)) }
   }
 
+  /**
+   * The techniques the caller can see, cut to the section's size. Labelled ones show only for
+   * work that shares a label, so a brief that describes no work lists the unlabelled ones.
+   */
+  async function techniquesFor(args: BriefArgs) {
+    const work = workLabels(args)
+    const techniques = await store.techniques({
+      context: args.context,
+      host: args.host,
+      filetypes: work?.filetypes ?? [],
+      tags: work?.tags ?? [],
+      limit: BRIEF_TECHNIQUES_CONSIDERED_MAX,
+    })
+    return fitTechniques({ techniques, maxChars: BRIEF_TECHNIQUES_MAX_CHARS })
+  }
+
   async function brief(args: BriefArgs, client: string): Promise<string> {
     const { context, thread } = args
     const [
       core,
+      techniques,
       topics,
       hosts,
       labels,
@@ -248,6 +287,7 @@ export function createSatchelService(options: {
       sessions,
     ] = await Promise.all([
       coreFor(args, client),
+      techniquesFor(args),
       store.topics(),
       store.hosts(),
       store.labels(),
@@ -262,6 +302,7 @@ export function createSatchelService(options: {
     ])
     return render.renderBrief({
       core,
+      techniques,
       topics,
       hosts,
       host: args.host,
@@ -298,14 +339,18 @@ export function createSatchelService(options: {
       ...work,
       ...(about === undefined ? {} : { about }),
     }
-    const [memories, references] = await Promise.all([
+    const [memories, references, techniques] = await Promise.all([
       store.recall(request),
       store.findReferences(request),
+      searchTechniques(args),
     ])
-    // References are short lines, listed once, on the first page.
-    const referenceLines = (args.offset ?? 0) === 0 ? renderReferenceList(references) : []
+    // References and techniques are short lines, listed once, on the first page.
+    const firstPage = (args.offset ?? 0) === 0
+    const documentLines = firstPage
+      ? [...renderTechniqueList(techniques), ...renderReferenceList(references)]
+      : []
     if (memories.length === 0) {
-      return referenceLines.length > 0 ? referenceLines.join('\n') : 'No matching memories.'
+      return documentLines.length > 0 ? documentLines.join('\n') : 'No matching memories.'
     }
     const page = pageOf({
       items: memories,
@@ -321,7 +366,13 @@ export function createSatchelService(options: {
       context: args.context,
     })
     const shown = page.items.length === 0 ? [] : [render.renderMemories(page.items)]
-    return [...shown, ...recallFooter(page), ...referenceLines].join('\n')
+    return [...shown, ...recallFooter(page), ...documentLines].join('\n')
+  }
+
+  /** Techniques are found by a search, not by topic or kind: they have neither. */
+  async function searchTechniques(args: RecallArgs) {
+    if (args.query === undefined || args.kind !== undefined) return []
+    return store.techniques({ query: args.query, context: args.context, host: args.host })
   }
 
   async function saveReference(args: SaveReferenceArgs, client: string): Promise<string> {
@@ -348,9 +399,35 @@ export function createSatchelService(options: {
     return `${verb} reference (content ${reference.content.length} characters):\n${renderReferenceLine(reference)}`
   }
 
+  async function saveTechnique(args: SaveTechniqueArgs, client: string): Promise<string> {
+    assertNewTechniqueFields(args)
+    assertScopeFields(args)
+    const technique = await store.saveTechnique({
+      title: args.title,
+      when: args.when,
+      body: args.body,
+      origin: args.origin,
+      scope: args.scope,
+      context: args.context,
+      host: args.host,
+      filetypes: args.filetypes,
+      tags: args.tags,
+      about: args.about,
+      expires: args.expires,
+      replaces: args.replaces,
+      source: client,
+    })
+    const verb = args.replaces ? 'Updated' : 'Saved'
+    return `${verb} technique (${technique.origin}, steps ${technique.body.length} characters); the brief lists it as:\n${renderTechniqueLine(technique)}`
+  }
+
   async function read(args: ReadArgs, client: string): Promise<string> {
     const found = await store.read(args.id)
     if (found.kind === 'reference') return render.renderReference(found.reference)
+    if (found.kind === 'technique') {
+      await store.logRecall({ ids: [found.technique.id], client, via: 'read' })
+      return render.renderTechnique(found.technique)
+    }
     await store.logRecall({ ids: [found.memory.id], client, via: 'read' })
     return render.renderMemory(found.memory)
   }
@@ -477,6 +554,7 @@ export function createSatchelService(options: {
     recall,
     memorize,
     saveReference,
+    saveTechnique,
     read,
     forget,
     checkpoint,

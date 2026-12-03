@@ -1,17 +1,24 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Checkpoint, Memory, Reference, SessionLog } from '../types.ts'
-import { hashContent, parseCheckpoint, parseMemory, parseReference } from './memory-files.ts'
+import type { Checkpoint, Memory, Reference, SessionLog, Technique } from '../types.ts'
+import {
+  hashContent,
+  parseCheckpoint,
+  parseMemory,
+  parseReference,
+  parseTechnique,
+} from './memory-files.ts'
 import { parseSession } from './session-files.ts'
 
 export type ScannedFile =
   | { kind: 'memory'; path: string; hash: string; memory: Memory }
   | { kind: 'checkpoint'; path: string; hash: string; checkpoint: Checkpoint }
   | { kind: 'reference'; path: string; hash: string; reference: Reference }
+  | { kind: 'technique'; path: string; hash: string; technique: Technique }
   | { kind: 'session'; path: string; hash: string; session: SessionLog }
   | { kind: 'malformed'; path: string; hash: string; error: string }
 
-const ROOTS = ['memories', 'references', 'checkpoints', 'sessions'] as const
+const ROOTS = ['memories', 'references', 'techniques', 'checkpoints', 'sessions'] as const
 
 const PARSERS = {
   memories: (path: string, hash: string, raw: string): ScannedFile => ({
@@ -25,6 +32,12 @@ const PARSERS = {
     path,
     hash,
     reference: parseReference(raw),
+  }),
+  techniques: (path: string, hash: string, raw: string): ScannedFile => ({
+    kind: 'technique',
+    path,
+    hash,
+    technique: parseTechnique(raw),
   }),
   checkpoints: (path: string, hash: string, raw: string): ScannedFile => ({
     kind: 'checkpoint',
@@ -68,7 +81,7 @@ async function scanFile(
   }
 }
 
-/** Reads and parses every memory, reference, checkpoint and session file under `repoDir`. */
+/** Reads and parses every memory, reference, technique, checkpoint and session file under `repoDir`. */
 export async function scanRepo(repoDir: string): Promise<ScannedFile[]> {
   const perRoot = await Promise.all(
     ROOTS.map(async (root) => {

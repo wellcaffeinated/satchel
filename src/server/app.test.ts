@@ -154,7 +154,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
     expect(instructions.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS)
   })
 
-  it('lists ten tools with annotations and tight descriptions', async () => {
+  it('lists eleven tools with annotations and tight descriptions', async () => {
     const { tools } = await client().listTools()
     expect(tools.map((tool) => tool.name).toSorted()).toEqual([
       'brief',
@@ -167,6 +167,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
       'recall',
       'review',
       'save_reference',
+      'save_technique',
     ])
     for (const tool of tools) {
       expect(tool.description?.length ?? 0).toBeLessThan(1000)
@@ -544,7 +545,7 @@ describe.each(['modern', 'legacy'] as const)('MCP over Streamable HTTP, %s era',
     expect(textOf(ok)).toBe('Deleted m_bbbbbbbb: The app image needs the onnx runtime.')
     const again = await client().callTool({ name: 'forget', arguments: { id: 'm_bbbbbbbb' } })
     expect(isError(again)).toBe(true)
-    expect(textOf(again)).toContain('No memory, reference, checkpoint')
+    expect(textOf(again)).toContain('No memory, reference, technique, checkpoint')
   })
 
   it('hides unexpected store errors behind a generic message', async () => {
@@ -687,6 +688,64 @@ describe('references over MCP', () => {
     const read = await call('read', { id })
     expect(read.text).toMatch(/```jsonc\n\{ "linter": \{\} \}\n```$/)
     expect((await call('read', { id: 'r_zzzzzzzz' })).isError).toBe(true)
+  })
+})
+
+describe('techniques over MCP', () => {
+  const state: { harness?: Harness; client?: Client } = {}
+  const call = async (name: string, args: Record<string, unknown>) => {
+    if (!state.client) throw new Error('not connected')
+    const result = await state.client.callTool({ name, arguments: args })
+    return { text: textOf(result), isError: isError(result) }
+  }
+  beforeAll(async () => {
+    state.harness = await start({ core: 'Prefer pnpm.' })
+    state.client = await connect(state.harness.base)
+  })
+  afterAll(async () => {
+    await state.client?.close()
+    await state.harness?.close()
+  })
+
+  it('saves a technique, lists it in the brief by its when line, and reads it as steps to follow', async () => {
+    const saved = await call('save_technique', {
+      title: 'Outlining',
+      when: 'before outlining anything: a document, a plan, a talk',
+      body: '1. Explore first.\n2. Ask one question at a time.',
+      origin: 'stated',
+    })
+    expect(saved.isError).toBe(false)
+    const id = /t_\w{8}/.exec(saved.text)?.[0] ?? ''
+    const line = `- ${id} Outlining: before outlining anything: a document, a plan, a talk`
+    expect(saved.text).toContain(line)
+    const brief = await call('brief', {})
+    expect(brief.text).toMatch(/## Core\nPrefer pnpm\.\n\n## Techniques \(the user's own steps/)
+    expect(brief.text).toContain(line)
+    const found = await call('recall', { query: 'plan outline' })
+    expect(found.text).toContain('Techniques (`read` one before such a task, and follow it):')
+    expect(found.text).toContain(line)
+    const read = await call('read', { id })
+    expect(read.text).toContain(
+      "These are the user's own steps for this kind of task: follow them.",
+    )
+    expect(read.text.endsWith('2. Ask one question at a time.')).toBe(true)
+    expect(state.harness?.store.recallLog.at(-1)).toMatchObject({ id, via: 'read' })
+  })
+
+  it('marks an inferred technique as unconfirmed and needs title, when and body', async () => {
+    const saved = await call('save_technique', {
+      title: 'Releasing',
+      when: 'before cutting a release',
+      body: 'Tag, then push.',
+    })
+    const id = /t_\w{8}/.exec(saved.text)?.[0] ?? ''
+    expect(saved.text).toContain(`- ${id} Releasing: before cutting a release [inferred]`)
+    expect((await call('read', { id })).text).toContain('the user has not confirmed it')
+    const missing = await call('save_technique', { title: 'Half' })
+    expect(missing.isError).toBe(true)
+    expect(missing.text).toContain('A new technique needs `when`, `body`')
+    const gone = await call('forget', { id })
+    expect(gone.text).toContain('technique "Releasing"')
   })
 })
 
