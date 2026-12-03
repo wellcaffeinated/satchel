@@ -10,7 +10,8 @@ import {
 import { createHuggingFaceLoader } from '../src/embed/index.ts'
 import { cosine } from '../src/index/index.ts'
 import { log } from '../src/log.ts'
-import { type Trigger, triggerText, triggerWordOverlap } from '../src/store/technique-similarity.ts'
+import { triggerWordOverlap } from '../src/store/technique-similarity.ts'
+import { type Trigger, triggerText } from '../src/technique-trigger.ts'
 
 const MODELS_DIR = new URL('../models', import.meta.url).pathname
 const GROUPS = { duplicate: DUPLICATES, distinct: DISTINCT }

@@ -241,7 +241,7 @@ describe('store', () => {
     describe('similar techniques on save', () => {
       // Each group is one direction, so "outline" and "outlining" mean the same and
       // "proofreading" something else: a stand-in for the model's sense of the task.
-      const Tasks = [
+      const taskGroups = [
         ['outline', 'outlines', 'outlining', 'outlined'],
         ['proofread', 'proofreading'],
         ['document', 'doc', 'docs'],
@@ -251,7 +251,7 @@ describe('store', () => {
       it('names a technique for the same tasks in other words, by embedding', async () => {
         const store = await open({
           embedModel: 'fake',
-          embedderLoader: fakeLoader(createConceptEmbedder(Tasks)),
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
         })
         await store.embeddingsIdle()
         await save(store, { title: 'Outlining', when: 'before outlining a document' })
@@ -261,6 +261,19 @@ describe('store', () => {
           when: 'when drafting an outline for a doc',
         })
         expect(titles(similar)).toEqual(['Outlining'])
+      })
+
+      it('embeds only the new trigger, reusing the stored vectors of the rest', async () => {
+        const embedder = createConceptEmbedder(taskGroups)
+        const store = await open({ embedModel: 'fake', embedderLoader: fakeLoader(embedder) })
+        await store.embeddingsIdle()
+        await save(store, { title: 'Outlining', when: 'before outlining a document' })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        await store.embeddingsIdle()
+        const before = embedder.calls
+        await saveWithSimilar(store, { title: 'Outlines', when: 'before outlining docs' })
+        await store.embeddingsIdle()
+        expect(embedder.calls - before).toBe(1)
       })
 
       it('falls back to shared task words without embeddings', async () => {
@@ -300,6 +313,54 @@ describe('store', () => {
           body: 'New steps.',
         })
         expect(again.similar).toEqual([])
+      })
+    })
+
+    describe('search by meaning', () => {
+      const taskGroups = [
+        ['outline', 'outlines', 'outlining', 'skeleton'],
+        ['proofread', 'proofreading', 'typos'],
+        ['document', 'doc', 'docs'],
+      ]
+
+      it('finds a technique by a query that shares no words with its trigger', async () => {
+        const store = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
+        })
+        await store.embeddingsIdle()
+        const outlining = await save(store, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        expect(await ids(store, { query: 'skeleton' })).toEqual([outlining.id])
+        expect(await ids(store, { query: 'typos' })).not.toContain(outlining.id)
+      })
+
+      it('embeds techniques saved while embeddings were off, in the background', async () => {
+        const first = await open()
+        const outlining = await save(first, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        expect(await ids(first, { query: 'skeleton' })).toEqual([])
+        await first.close()
+        const second = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
+        })
+        await second.embeddingsIdle()
+        expect(await ids(second, { query: 'skeleton' })).toEqual([outlining.id])
+      })
+
+      it('keeps full-text matches when the model is not loaded', async () => {
+        const store = await open()
+        const outlining = await save(store, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        expect(await ids(store, { query: 'outline' })).toEqual([outlining.id])
       })
     })
 

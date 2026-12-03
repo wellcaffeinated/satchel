@@ -273,6 +273,7 @@ src/
   types.ts          shared types and the Store interface (the seam between modules)
   config.ts         env parsing, limits
   lead-paragraph.ts a memory's first paragraph, shared by store/ and server/
+  technique-trigger.ts a technique's trigger text, shared by store/ and index/
   store/            files + git + file watching           -> implements Store
   index/            SQLite FTS5, vectors, hybrid ranking   (used only by store/)
   embed/            in-process embedding model             (used only by index/)
@@ -553,21 +554,31 @@ technique is a line the agent always sees that names the task.
 - **Size**: the section is capped at `BRIEF_TECHNIQUES_MAX_CHARS` (2,000), apart from the
   core's cap. Lines are shown in order until one does not fit; it and the rest are named
   on a final line, so the cut is stable.
-- **Search**: `recall` with a `query` lists matching techniques by title and `when` on its
-  first page, before references, one line each (at most `TECHNIQUES_LISTED_MAX`, 10). A
-  listing by topic or kind never includes them: they have neither. Like references, they
-  are matched by their chosen words only, not embedded.
+- **Trigger**: what a technique is found and compared by is its title, then its `when`
+  without the opening word ("before"), which every trigger shares and which otherwise pulls
+  every score up together (`src/technique-trigger.ts`). Each technique's trigger has a
+  vector, kept in `vectors` like a memory's and filled the same way: on save, and by the
+  background pass for techniques written while the model was not loaded.
+- **Search**: `recall` with a `query` lists matching techniques on its first page, before
+  references, one line each (at most `TECHNIQUES_LISTED_MAX`, 10). Full-text matches (title
+  and `when` without "before") and vector matches are fused by reciprocal rank, as for
+  memories. A vector match needs cosine at least `TECHNIQUE_SEARCH_MIN_COSINE` (0.6) and
+  within `TECHNIQUE_SEARCH_BEST_MARGIN` (0.04) of the best match, since short queries sit
+  close to many triggers. On 9 queries worded unlike their target ("fresh laptop install"
+  for "New machine setup") over the 30 fixture triggers, that keeps every target and 14
+  unrelated triggers, against 48 with no margin. A listing by topic or kind never includes
+  techniques: they have neither.
 - **Trust**: a technique is standing instructions in every brief, so one an agent saved
   after reading a hostile page would steer every later session. The owner decided to show
   inferred techniques at once rather than hold them for confirmation; the defences are the
   `inferred` mark in the brief line, the trust line `read` puts before the steps, and the
   separate `save_technique` tool, which a host can deny to agents it trusts less.
 - **Duplicates**: `save_technique` names up to `TECHNIQUE_SIMILAR_MAX` (3) existing
-  techniques that may be for the same tasks, compared by trigger, not steps: the title,
-  then the `when` without its opening word ("before"), which every trigger shares and which
-  otherwise pulls every score up together. Candidates are the techniques a brief listing the
-  new one would also list (global, its context's, its machine's). With embeddings the score
-  is cosine, cut at `TECHNIQUE_SIMILAR_MIN_COSINE` (0.78); without, the share of task words
+  techniques that may be for the same tasks, compared by trigger, not steps. Candidates are
+  the techniques a brief listing the new one would also list (global, its context's, its
+  machine's). With embeddings the score is the cosine of the stored trigger vectors (only the
+  new trigger is embedded, plus any the background pass has not reached), cut at
+  `TECHNIQUE_SIMILAR_MIN_COSINE` (0.78); without, the share of task words
   (filler dropped, light stemming), cut at `TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP` (0.4).
   `fixtures/technique-pairs.ts` holds pairs that are the same tasks in other words and pairs
   that look alike but are not; `pnpm technique-pairs` scores them. With bge-small no cut
@@ -582,7 +593,8 @@ technique is a line the agent always sees that names the task.
 Storage shares the reference machinery: both are a title, a one-line description (for a
 technique, its `when`) and a body, placed and labelled like memories. In the index they are
 one `documents` table with a `doc_type` column, so full-text search, scope filtering and the
-expiry sweep are written once. `server/` still sees separate `Store` methods
+expiry sweep are written once. A technique row also holds its trigger text and its hash
+(`embed_text`, `embed_hash`), which the vector must match; references are not embedded. `server/` still sees separate `Store` methods
 (`techniques`, `saveTechnique`, `findReferences`, `saveReference`).
 
 ## Review

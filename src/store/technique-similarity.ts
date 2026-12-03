@@ -2,11 +2,9 @@
 // compared by their triggers (title and `when`), not their steps: a duplicate is a second
 // technique for the same tasks, whatever its steps say. See docs/design.md "Techniques".
 import { cosine } from '../index/index.ts'
+import { type Trigger, triggerText } from '../technique-trigger.ts'
 import type { TechniqueSummary } from '../types.ts'
 
-// Every `when` starts alike ("before ..."); left in, that shared opening pulls every pair's
-// score up together.
-const LEADING_CONNECTIVE = /^\s*(before|when|whenever|while|after)\s+/i
 const WORD = /[\p{L}\p{N}]+/gu
 const WORD_MIN_LENGTH = 3
 // Words that say nothing about which task a trigger is for.
@@ -26,13 +24,6 @@ const FILLER_WORDS = new Set([
 // A light stem, so "outline", "outlines" and "outlining" meet: one common ending off a word
 // that keeps at least four letters.
 const COMMON_ENDING = /(?<=[a-z]{4})(ing|ed|es|s|e)$/
-
-export type Trigger = Pick<TechniqueSummary, 'title' | 'when'>
-
-/** What a technique is compared by: its title, then its `when` without the opening word. */
-export function triggerText(trigger: Trigger): string {
-  return `${trigger.title}: ${trigger.when.replace(LEADING_CONNECTIVE, '')}`
-}
 
 /** The words of a trigger that name its task, lowercased and lightly stemmed. */
 function triggerWords(trigger: Trigger): Set<string> {

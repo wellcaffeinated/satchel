@@ -2,23 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { DISTINCT, DUPLICATES } from '../../fixtures/technique-pairs.ts'
 import { TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP } from '../config.ts'
 import type { TechniqueSummary } from '../types.ts'
-import { closestTechniques, triggerText, triggerWordOverlap } from './technique-similarity.ts'
+import { closestTechniques, triggerWordOverlap } from './technique-similarity.ts'
 
 const title = (pair: readonly [{ title: string }, { title: string }]) =>
   `${pair[0].title} | ${pair[1].title}`
 const flagged = (pair: (typeof DUPLICATES)[number]) =>
   triggerWordOverlap(pair[0], pair[1]) >= TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP
-
-describe('triggerText', () => {
-  it('puts the title first and drops the opening word every trigger shares', () => {
-    expect(triggerText({ title: 'Outlining', when: 'before outlining a plan' })).toBe(
-      'Outlining: outlining a plan',
-    )
-    expect(triggerText({ title: 'Deploys', when: 'Whenever  deploying' })).toBe(
-      'Deploys: deploying',
-    )
-  })
-})
 
 describe('triggerWordOverlap, the fallback without embeddings', () => {
   it('meets word forms and ignores filler', () => {

@@ -6,8 +6,11 @@ import {
   DEFAULT_MEMORY_ORIGIN,
   MEMORY_KINDS,
   MEMORY_ORIGINS,
+  TECHNIQUE_SEARCH_BEST_MARGIN,
+  TECHNIQUE_SEARCH_MIN_COSINE,
 } from '../config.ts'
 import { log } from '../log.ts'
+import { triggerText, whenWithoutConnective } from '../technique-trigger.ts'
 import type {
   Checkpoint,
   Memory,
@@ -29,7 +32,7 @@ import { matchQueryFromTokens, tokenize, toMatchQuery } from './fts-query.ts'
 import { cosine, reciprocalRankFusion } from './rank.ts'
 import { CREATE_SESSION_TABLES, createSessionIndex, SESSION_TABLES } from './session-index.ts'
 
-const SCHEMA_VERSION = 9
+const SCHEMA_VERSION = 10
 /** Candidates taken from each ranked list before fusion. */
 const CANDIDATES_PER_LIST = 100
 /** Cosine below this is noise, not a paraphrase. Tuned against bge-small. */
@@ -64,6 +67,8 @@ const RETIRED_TABLES = ['reference_docs', 'reference_docs_fts']
 // References and techniques share `documents`: both are a title, a one-line description
 // (a technique's is its `when`) and a body, placed and labelled like memories. `doc_type`
 // tells them apart; a technique has no topic ('') and a reference no origin (NULL).
+// `embed_text` is what a technique's vector is made from (its trigger); NULL for references,
+// which are not embedded.
 const CREATE_INDEX_TABLES = `
   CREATE TABLE files(path TEXT PRIMARY KEY, hash TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL);
   CREATE INDEX files_id ON files(id);
@@ -84,7 +89,7 @@ const CREATE_INDEX_TABLES = `
     scope TEXT NOT NULL, context TEXT, host TEXT,
     filetypes TEXT NOT NULL, tags TEXT NOT NULL, about TEXT NOT NULL, expires TEXT, expires_at TEXT,
     format TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL, source TEXT NOT NULL,
-    content TEXT NOT NULL);
+    content TEXT NOT NULL, embed_text TEXT, embed_hash TEXT);
   CREATE INDEX documents_type ON documents(doc_type);
   CREATE VIRTUAL TABLE documents_fts USING fts5(
     id UNINDEXED, title, description, topic, tokenize = 'porter unicode61');
@@ -169,8 +174,18 @@ export interface SearchIndex {
   findReferences(input: SearchFilter & { query?: string; limit: number }): ReferenceSummary[]
   upsertTechnique(input: { path: string; hash: string; technique: Technique }): void
   getTechnique(id: string): Technique | undefined
-  /** Live techniques the request can see (see TechniqueQuery), without their bodies. */
-  findTechniques(input: TechniqueQuery & { limit: number }): TechniqueSummary[]
+  /**
+   * Live techniques the request can see (see TechniqueQuery), without their bodies. With a
+   * query, full-text and (given `queryVector`) vector matches fused by rank.
+   */
+  findTechniques(
+    input: TechniqueQuery & {
+      limit: number
+      queryVector?: { model: string; vector: Float32Array }
+    },
+  ): TechniqueSummary[]
+  /** The stored vectors from `model` of these techniques, where they match their current trigger. */
+  techniqueVectors(input: { ids: string[]; model: string }): Map<string, Float32Array>
   /** topic -> number of references. */
   referenceTopicCounts(): Map<string, number>
   findCheckpoint(context: string, thread: string): Checkpoint | undefined
@@ -191,7 +206,9 @@ export interface SearchIndex {
   search(input: SearchInput): Memory[]
   similar(input: SimilarInput): Memory[]
   setVector(input: { id: string; model: string; textHash: string; vector: Float32Array }): void
+  /** Memories and techniques lacking a vector from `model` for their current text. */
   pendingEmbeddings(input: { model: string; limit: number }): PendingEmbedding[]
+  /** How many memories have a vector from `model`. */
   vectorCount(model: string): number
   logRecall(input: RecallLogInput): void
   /**
@@ -406,6 +423,9 @@ interface DocumentRow extends Placement {
   updated: string
   source: string
   content: string
+  /** What full-text search matches in the description column. */
+  searchDescription: string
+  embedText: string | null
 }
 const FILE_KIND_BY_NAME = new Map<string, FileKind>(FILE_KINDS.map((kind) => [kind, kind]))
 
@@ -726,8 +746,8 @@ export function createSearchIndex({
       run(
         `INSERT INTO documents(id, doc_type, topic, title, description, origin, scope, context,
            host, filetypes, tags, about, expires, expires_at, format, created, updated, source,
-           content)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           content, embed_text, embed_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           document.id,
           document.docType,
@@ -748,12 +768,14 @@ export function createSearchIndex({
           document.updated,
           document.source,
           document.content,
+          document.embedText,
+          document.embedText === null ? null : hashText(document.embedText),
         ],
       )
       run('INSERT INTO documents_fts(id, title, description, topic) VALUES (?, ?, ?, ?)', [
         document.id,
         document.title,
-        document.description,
+        document.searchDescription,
         document.topic,
       ])
       insertLabels(document)
@@ -772,6 +794,8 @@ export function createSearchIndex({
         ...reference,
         docType: 'reference',
         origin: null,
+        searchDescription: reference.description,
+        embedText: null,
       },
     })
   }
@@ -791,6 +815,9 @@ export function createSearchIndex({
         description: technique.when,
         format: 'markdown',
         content: technique.body,
+        // Every `when` says "before", so a query with that word would match them all.
+        searchDescription: whenWithoutConnective(technique.when),
+        embedText: triggerText(technique),
       },
     })
   }
@@ -841,15 +868,74 @@ export function createSearchIndex({
     }).map(toReferenceSummary)
   }
 
-  function findTechniques(input: TechniqueQuery & { limit: number }) {
-    return findDocuments({
-      docType: 'technique',
-      clause: techniqueClause(input, moment()),
-      query: input.query,
-      // The caller's own context and machine first: they are the most specific.
-      orderBy: "CASE WHEN m.scope = 'global' THEN 1 ELSE 0 END, m.title, m.id",
-      limit: input.limit,
-    }).map(toTechniqueSummary)
+  function findTechniques(input: Parameters<SearchIndex['findTechniques']>[0]) {
+    const clause = techniqueClause(input, moment())
+    const listed = (query: string | undefined, limit: number) =>
+      findDocuments({
+        docType: 'technique',
+        clause,
+        query,
+        // The caller's own context and machine first: they are the most specific.
+        orderBy: "CASE WHEN m.scope = 'global' THEN 1 ELSE 0 END, m.title, m.id",
+        limit,
+      })
+    if (!input.query?.trim()) return listed(undefined, input.limit).map(toTechniqueSummary)
+    const textHits = listed(input.query, CANDIDATES_PER_LIST)
+    const vectorHits = input.queryVector
+      ? techniqueVectorHits({ ...input.queryVector, clause })
+      : []
+    const byId = new Map(
+      [...textHits, ...vectorHits.map((hit) => hit.row)].map((row) => [text(row, 'id'), row]),
+    )
+    const scores = reciprocalRankFusion([
+      textHits.map((row) => text(row, 'id')),
+      vectorHits.map((hit) => text(hit.row, 'id')),
+    ])
+    return [...scores.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, input.limit)
+      .map(([id]) => byId.get(id))
+      .filter((row) => row !== undefined)
+      .map(toTechniqueSummary)
+  }
+
+  /**
+   * Techniques within `clause` whose trigger vector is close to `vector`, and nearly as close
+   * as the best one, closest first.
+   */
+  function techniqueVectorHits({
+    model,
+    vector,
+    clause,
+  }: {
+    model: string
+    vector: Float32Array
+    clause: Clause
+  }): { row: Row; score: number }[] {
+    const hits = all(
+      `SELECT m.*, v.vec AS vec FROM vectors v JOIN documents m ON m.id = v.id
+       WHERE m.doc_type = 'technique' AND v.model = ? AND v.hash = m.embed_hash AND ${clause.sql}`,
+      [model, ...clause.params],
+    )
+      .map((row) => ({ row, score: cosine(vector, blobToVector(row.vec)) }))
+      .filter((hit) => hit.score >= TECHNIQUE_SEARCH_MIN_COSINE)
+      .sort((a, b) => b.score - a.score)
+    const best = hits[0]?.score ?? 0
+    return hits
+      .filter((hit) => hit.score >= best - TECHNIQUE_SEARCH_BEST_MARGIN)
+      .slice(0, CANDIDATES_PER_LIST)
+  }
+
+  function techniqueVectors({ ids, model }: { ids: string[]; model: string }) {
+    if (ids.length === 0) return new Map<string, Float32Array>()
+    const placeholders = ids.map(() => '?').join(', ')
+    const rows = all(
+      `SELECT v.id AS id, v.vec AS vec FROM vectors v JOIN documents m ON m.id = v.id
+       WHERE m.doc_type = 'technique' AND v.model = ? AND v.hash = m.embed_hash
+         AND v.id IN (${placeholders})`,
+      [model, ...ids],
+    )
+    return new Map(rows.map((row) => [text(row, 'id'), blobToVector(row.vec)]))
   }
 
   function upsertCheckpoint({
@@ -1091,7 +1177,12 @@ export function createSearchIndex({
     textHash,
     vector,
   }: Parameters<SearchIndex['setVector']>[0]): void {
-    const current = one('SELECT text_hash FROM memories WHERE id = ?', [id])
+    // Only for the text the entry holds now: a memory's text, a technique's trigger.
+    const current = one(
+      `SELECT text_hash FROM memories WHERE id = ?
+       UNION ALL SELECT embed_hash AS text_hash FROM documents WHERE id = ? AND embed_hash IS NOT NULL`,
+      [id, id],
+    )
     if (!current || text(current, 'text_hash') !== textHash) return
     run('INSERT OR REPLACE INTO vectors(id, model, hash, vec) VALUES (?, ?, ?, ?)', [
       id,
@@ -1148,6 +1239,7 @@ export function createSearchIndex({
     upsertTechnique,
     getTechnique,
     findTechniques,
+    techniqueVectors,
     referenceTopicCounts() {
       const live = liveClause(moment())
       const rows = all(
@@ -1197,8 +1289,14 @@ export function createSearchIndex({
     pendingEmbeddings({ model, limit }) {
       return all(
         `SELECT m.id, m.text, m.text_hash FROM memories m LEFT JOIN vectors v ON v.id = m.id
-         WHERE v.id IS NULL OR v.model != ? OR v.hash != m.text_hash LIMIT ?`,
-        [model, limit],
+         WHERE v.id IS NULL OR v.model != ? OR v.hash != m.text_hash
+         UNION ALL
+         SELECT d.id, d.embed_text AS text, d.embed_hash AS text_hash
+         FROM documents d LEFT JOIN vectors v ON v.id = d.id
+         WHERE d.embed_text IS NOT NULL
+           AND (v.id IS NULL OR v.model != ? OR v.hash != d.embed_hash)
+         LIMIT ?`,
+        [model, model, limit],
       ).map((row) => ({
         id: text(row, 'id'),
         text: text(row, 'text'),
@@ -1206,7 +1304,12 @@ export function createSearchIndex({
       }))
     },
     vectorCount(model) {
-      return Number(one('SELECT count(*) AS n FROM vectors WHERE model = ?', [model])?.n ?? 0)
+      return Number(
+        one(
+          'SELECT count(*) AS n FROM vectors v JOIN memories m ON m.id = v.id WHERE v.model = ?',
+          [model],
+        )?.n ?? 0,
+      )
     },
     logRecall({ ids, client, via, context }) {
       const ts = now().toISOString()

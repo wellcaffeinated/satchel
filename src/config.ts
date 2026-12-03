@@ -29,6 +29,15 @@ export const TECHNIQUES_LISTED_MAX = 10
 // reading the reply judges the look-alikes. Without embeddings, shared task words: the same
 // duplicates scored 0-0.714 and look-alikes 0.125-0.6.
 export const TECHNIQUE_SIMILAR_MIN_COSINE = 0.78
+// A recall query lists a technique whose trigger vector is at least this close, fused by
+// rank with the full-text matches. With bge-small, 9 queries worded unlike their target
+// ("fresh laptop install" for "New machine setup") scored the target 0.612-0.781 against the
+// 30 fixture triggers; 5 unrelated queries ("bake sourdough bread") reached 0.480-0.616.
+export const TECHNIQUE_SEARCH_MIN_COSINE = 0.6
+// Short queries sit close to many triggers, so a vector match must also be within this of the
+// best one. On the same queries: the target kept for 9/9 either way, unrelated triggers kept
+// 48 with no margin, 14 with 0.04, and the target lost once with 0.02.
+export const TECHNIQUE_SEARCH_BEST_MARGIN = 0.04
 export const TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP = 0.4
 export const TECHNIQUE_SIMILAR_MAX = 3
 // How many existing techniques a save compares against.

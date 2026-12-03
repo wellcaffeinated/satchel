@@ -1,7 +1,7 @@
 // Technique triggers for checking the duplicate warning: pairs that are the same tasks in
 // other words, and pairs that look alike but are different tasks. `pnpm technique-pairs`
 // scores them with the real embedding model; src/config.ts records the result.
-import type { Trigger } from '../src/store/technique-similarity.ts'
+import type { Trigger } from '../src/technique-trigger.ts'
 export const DUPLICATES: [Trigger, Trigger][] = [
   [
     { title: 'Outlining', when: 'before outlining anything: a document, a plan, a talk' },

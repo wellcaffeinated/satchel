@@ -15,6 +15,7 @@ import { createHuggingFaceLoader, type EmbedderLoader } from '../embed/index.ts'
 import { createSearchIndex, hashText, type SearchIndex } from '../index/index.ts'
 import { leadParagraph } from '../lead-paragraph.ts'
 import { log } from '../log.ts'
+import { triggerText } from '../technique-trigger.ts'
 import {
   type Checkpoint,
   type CheckpointInput,
@@ -58,12 +59,7 @@ import { createRepoWatcher } from './repo-watcher.ts'
 import { renderSession, sessionPath } from './session-files.ts'
 import { validateLogSession } from './session-validation.ts'
 import { safePathSegment, slugifyBody } from './slug.ts'
-import {
-  closestTechniques,
-  triggerText,
-  triggerWordOverlap,
-  vectorScores,
-} from './technique-similarity.ts'
+import { closestTechniques, triggerWordOverlap, vectorScores } from './technique-similarity.ts'
 import { formatTimestamp } from './time.ts'
 import { createTopicsFile } from './topics-file.ts'
 import {
@@ -330,8 +326,11 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
   }
 
   async function techniques(input: TechniqueQuery) {
+    const query = undefinedIfEmpty(input.query)
+    const queryVector = query === undefined ? undefined : await worker.queryVector(query)
     return index.findTechniques({
-      query: undefinedIfEmpty(input.query),
+      query,
+      queryVector,
       context: undefinedIfEmpty(input.context),
       host: undefinedIfEmpty(input.host),
       filetypes: input.filetypes,
@@ -589,19 +588,54 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
         limit: TECHNIQUE_SIMILAR_CANDIDATES_MAX,
       })
       .filter((other) => other.id !== technique.id)
+    const candidate = await storeTechniqueVector(technique)
     if (others.length === 0) return []
-    const vectors = await worker.passageVectors([technique, ...others].map(triggerText))
-    const [candidate, ...rest] = vectors ?? []
-    const byVector = candidate !== undefined
-    const scores = byVector
-      ? vectorScores(candidate, rest)
-      : others.map((other) => triggerWordOverlap(technique, other))
+    if (candidate === undefined) {
+      return closestTechniques({
+        others,
+        scores: others.map((other) => triggerWordOverlap(technique, other)),
+        minScore: TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP,
+        limit: TECHNIQUE_SIMILAR_MAX,
+      })
+    }
+    const vectors = await techniqueVectorsFor(others, candidate.model)
     return closestTechniques({
       others,
-      scores,
-      minScore: byVector ? TECHNIQUE_SIMILAR_MIN_COSINE : TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP,
+      scores: vectorScores(candidate.vector, vectors),
+      minScore: TECHNIQUE_SIMILAR_MIN_COSINE,
       limit: TECHNIQUE_SIMILAR_MAX,
     })
+  }
+
+  /** Embeds a technique's trigger and stores the vector; undefined without a model. */
+  async function storeTechniqueVector(technique: Technique) {
+    const trigger = triggerText(technique)
+    const vector = await worker.passageVector(trigger)
+    if (vector === undefined) return undefined
+    index.setVector({
+      id: technique.id,
+      model: vector.model,
+      textHash: hashText(trigger),
+      vector: vector.vector,
+    })
+    return vector
+  }
+
+  /**
+   * One vector per technique, in order: the stored one, else embedded now (the background
+   * pass has not reached it yet). A technique that cannot be embedded gets an empty vector,
+   * which scores 0.
+   */
+  async function techniqueVectorsFor(
+    others: TechniqueSummary[],
+    model: string,
+  ): Promise<Float32Array[]> {
+    const stored = index.techniqueVectors({ ids: others.map((other) => other.id), model })
+    const missing = others.filter((other) => !stored.has(other.id))
+    const embedded =
+      missing.length === 0 ? [] : ((await worker.passageVectors(missing.map(triggerText))) ?? [])
+    const fresh = new Map(missing.map((other, position) => [other.id, embedded[position]]))
+    return others.map((other) => stored.get(other.id) ?? fresh.get(other.id) ?? new Float32Array(0))
   }
 
   async function saveTechniqueLocked(input: SaveTechniqueInput): Promise<SaveTechniqueResult> {
@@ -628,7 +662,10 @@ export async function createStore(options: StoreOptions): Promise<SatchelStore> 
       paths: [path, ...moved],
       message: commitMessage(replaced ? 'update' : 'technique', `${id} ${fields.title}`, source),
     })
-    return { technique, similar: await similarTechniques(technique) }
+    const similar = await similarTechniques(technique)
+    // After the new vector is stored, so the background pass does not embed it again.
+    worker.kick()
+    return { technique, similar }
   }
 
   /** What an id names, so forget can report it; undefined when nothing does. */
