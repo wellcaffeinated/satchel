@@ -13,6 +13,35 @@ export const REFERENCE_TITLE_MAX_CHARS = 120
 export const REFERENCE_DESCRIPTION_MAX_CHARS = 300
 export const REFERENCE_FORMAT_PATTERN = /^[a-z0-9][a-z0-9+#-]{0,19}$/
 export const REFERENCES_LISTED_MAX = 20
+// Techniques: the owner's steps for a kind of task. See docs/design.md "Techniques".
+export const TECHNIQUE_MAX_CHARS = 12_000
+export const TECHNIQUE_TITLE_MAX_CHARS = 120
+export const TECHNIQUE_WHEN_MAX_CHARS = 300
+// The brief's Techniques section; past it, the ids left out are named on one line.
+export const BRIEF_TECHNIQUES_MAX_CHARS = 2_000
+// How many techniques the brief considers before cutting to its size; listings elsewhere.
+export const BRIEF_TECHNIQUES_CONSIDERED_MAX = 100
+export const TECHNIQUES_LISTED_MAX = 10
+// save_technique names up to this many existing techniques that may cover the same tasks,
+// compared by title and `when` (see src/store/technique-similarity.ts). With bge-small, 8
+// hand-written duplicate pairs scored 0.794-0.943 and 10 look-alike pairs for different tasks
+// 0.656-0.836, so no cosine separates them: the cut sits below every duplicate and the agent
+// reading the reply judges the look-alikes. Without embeddings, shared task words: the same
+// duplicates scored 0-0.714 and look-alikes 0.125-0.6.
+export const TECHNIQUE_SIMILAR_MIN_COSINE = 0.78
+// A recall query lists a technique whose trigger vector is at least this close, fused by
+// rank with the full-text matches. With bge-small, 9 queries worded unlike their target
+// ("fresh laptop install" for "New machine setup") scored the target 0.612-0.781 against the
+// 30 fixture triggers; 5 unrelated queries ("bake sourdough bread") reached 0.480-0.616.
+export const TECHNIQUE_SEARCH_MIN_COSINE = 0.6
+// Short queries sit close to many triggers, so a vector match must also be within this of the
+// best one. On the same queries: the target kept for 9/9 either way, unrelated triggers kept
+// 48 with no margin, 14 with 0.04, and the target lost once with 0.02.
+export const TECHNIQUE_SEARCH_BEST_MARGIN = 0.04
+export const TECHNIQUE_SIMILAR_MIN_WORD_OVERLAP = 0.4
+export const TECHNIQUE_SIMILAR_MAX = 3
+// How many existing techniques a save compares against.
+export const TECHNIQUE_SIMILAR_CANDIDATES_MAX = 200
 export const LABELS_MAX_COUNT = 10
 export const LABEL_MAX_CHARS = 32
 export const FILETYPE_PATTERN = /^[a-z0-9]+$/

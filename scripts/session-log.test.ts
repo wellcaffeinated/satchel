@@ -280,7 +280,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(args).toContain('--permission-mode dontAsk')
       expect(args).toContain('mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session')
       expect(read(fakeFile('job-env-1.txt')).trim()).toBe('1')
-      for (const tool of ['memorize', 'forget', 'save_reference', 'checkpoint']) {
+      for (const tool of ['memorize', 'forget', 'save_reference', 'save_technique', 'checkpoint']) {
         expect(args).toContain(`mcp__satchel__${tool} mcp__plugin_satchel_satchel__${tool}`)
       }
       expect(args).toMatch(/--disallowedTools mcp__satchel__memorize/)

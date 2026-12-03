@@ -137,6 +137,253 @@ describe('store', () => {
     })
   })
 
+  describe('techniques', () => {
+    const saveWithSimilar = (
+      store: SatchelStore,
+      extra: Partial<Parameters<SatchelStore['saveTechnique']>[0]> = {},
+    ) =>
+      store.saveTechnique({
+        title: 'Outlining',
+        when: 'before outlining anything: a document, a plan, a talk',
+        body: '1. Explore first.\n2. Ask questions one at a time.\n3. Write a nested list.',
+        origin: 'stated',
+        source: 'test-client',
+        ...extra,
+      })
+    const save = async (...args: Parameters<typeof saveWithSimilar>) =>
+      (await saveWithSimilar(...args)).technique
+    const ids = async (store: SatchelStore, input: Parameters<SatchelStore['techniques']>[0]) =>
+      (await store.techniques(input)).map((technique) => technique.id)
+
+    it('is stored as a plain markdown file, survives a rebuild, and reads back', async () => {
+      const first = await open()
+      const technique = await save(first)
+      expect(technique.id).toMatch(/^t_[a-z2-7]{8}$/)
+      const files = readdirSync(join(repoDir(), 'techniques'))
+      expect(files).toEqual([`outlining-${technique.id}.md`])
+      const raw = readFileSync(join(repoDir(), 'techniques', files[0] ?? ''), 'utf8')
+      expect(raw).toContain('when: "before outlining anything: a document, a plan, a talk"')
+      expect(raw).toContain('origin: stated')
+      expect(raw.endsWith('3. Write a nested list.\n')).toBe(true)
+      await first.close()
+      rmSync(join(dataDir(), 'index.sqlite'), { force: true })
+      const second = await open()
+      const back = await second.read(technique.id)
+      expect(back.kind === 'technique' && back.technique).toEqual(technique)
+      expect(git(repoDir(), 'status', '--porcelain').trim()).toBe('')
+    })
+
+    it("lists the global ones and the caller's own context and machine, local first", async () => {
+      const store = await open()
+      const global = await save(store, { title: 'Alpha' })
+      const here = await save(store, { title: 'Zulu', scope: 'context', context: 'app' })
+      await save(store, { title: 'Elsewhere', scope: 'context', context: 'other' })
+      const machine = await save(store, { title: 'Yankee', scope: 'host', host: 'box' })
+      expect(await ids(store, { context: 'app', host: 'box' })).toEqual([
+        machine.id,
+        here.id,
+        global.id,
+      ])
+      expect(await ids(store, {})).toEqual([global.id])
+    })
+
+    it('lists a labelled technique only for work that shares its labels', async () => {
+      const store = await open()
+      const plain = await save(store)
+      const svelte = await save(store, { title: 'Svelte components', tags: ['svelte'] })
+      expect(await ids(store, { tags: [], filetypes: [] })).toEqual([plain.id])
+      expect(await ids(store, { tags: ['code'], filetypes: ['ts'] })).toEqual([plain.id])
+      expect(await ids(store, { tags: ['svelte'], filetypes: [] })).toEqual([plain.id, svelte.id])
+      expect(await ids(store, {})).toEqual([plain.id, svelte.id])
+    })
+
+    it('is found by title or when, and kept apart from references', async () => {
+      const store = await open()
+      const technique = await save(store)
+      await store.saveReference({
+        title: 'Outline template',
+        description: 'a blank outline to copy',
+        content: '- section',
+        topic: 'writing',
+        topicTrigger: 'read before writing',
+        source: 'test-client',
+      })
+      expect(await ids(store, { query: 'outlining' })).toEqual([technique.id])
+      expect(await ids(store, { query: 'talk plan' })).toEqual([technique.id])
+      expect(await ids(store, { query: 'nested list' })).toEqual([])
+      const references = await store.findReferences({ query: 'outline' })
+      expect(references.map((reference) => reference.title)).toEqual(['Outline template'])
+      expect((await store.topics()).map((topic) => topic.name)).toEqual(['writing'])
+    })
+
+    it('replaces in place, moves its file with a new title, and is forgotten', async () => {
+      const store = await open()
+      const technique = await save(store, { origin: 'inferred' })
+      const updated = await save(store, {
+        title: 'Writing outlines',
+        origin: 'stated',
+        replaces: technique.id,
+      })
+      expect(updated).toMatchObject({ id: technique.id, created: technique.created })
+      expect(updated.body).toBe(technique.body)
+      expect(readdirSync(join(repoDir(), 'techniques'))).toEqual([
+        `writing-outlines-${technique.id}.md`,
+      ])
+      const gone = await store.forget(technique.id, 'c')
+      expect(gone).toMatchObject({ kind: 'technique' })
+      await expect(store.read(technique.id)).rejects.toMatchObject({ code: 'not_found' })
+      await expect(save(store, { replaces: 't_zzzzzzzz' })).rejects.toMatchObject({
+        code: 'not_found',
+      })
+      expect(git(repoDir(), 'status', '--porcelain').trim()).toBe('')
+    })
+
+    describe('similar techniques on save', () => {
+      // Each group is one direction, so "outline" and "outlining" mean the same and
+      // "proofreading" something else: a stand-in for the model's sense of the task.
+      const taskGroups = [
+        ['outline', 'outlines', 'outlining', 'outlined'],
+        ['proofread', 'proofreading'],
+        ['document', 'doc', 'docs'],
+      ]
+      const titles = (similar: { title: string }[]) => similar.map((t) => t.title)
+
+      it('names a technique for the same tasks in other words, by embedding', async () => {
+        const store = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
+        })
+        await store.embeddingsIdle()
+        await save(store, { title: 'Outlining', when: 'before outlining a document' })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        const { similar } = await saveWithSimilar(store, {
+          title: 'Writing outlines',
+          when: 'when drafting an outline for a doc',
+        })
+        expect(titles(similar)).toEqual(['Outlining'])
+      })
+
+      it('embeds only the new trigger, reusing the stored vectors of the rest', async () => {
+        const embedder = createConceptEmbedder(taskGroups)
+        const store = await open({ embedModel: 'fake', embedderLoader: fakeLoader(embedder) })
+        await store.embeddingsIdle()
+        await save(store, { title: 'Outlining', when: 'before outlining a document' })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        await store.embeddingsIdle()
+        const before = embedder.calls
+        await saveWithSimilar(store, { title: 'Outlines', when: 'before outlining docs' })
+        await store.embeddingsIdle()
+        expect(embedder.calls - before).toBe(1)
+      })
+
+      it('falls back to shared task words without embeddings', async () => {
+        const store = await open()
+        await save(store, { title: 'Commit messages', when: 'before writing a commit message' })
+        await save(store, {
+          title: 'PR descriptions',
+          when: 'before writing a pull request description',
+        })
+        const duplicate = await saveWithSimilar(store, {
+          title: 'Writing a commit',
+          when: 'before committing, when composing the commit message',
+        })
+        expect(titles(duplicate.similar)).toEqual(['Commit messages'])
+        const distinct = await saveWithSimilar(store, {
+          title: 'Blog posts',
+          when: 'before writing a blog post',
+        })
+        expect(distinct.similar).toEqual([])
+      })
+
+      it('compares with what a brief listing it would list, and never with itself', async () => {
+        const store = await open()
+        await save(store, {
+          title: 'Commit messages',
+          when: 'before writing a commit message',
+          scope: 'context',
+          context: 'other',
+        })
+        const own = await saveWithSimilar(store, {
+          title: 'Commit messages',
+          when: 'before writing a commit message',
+        })
+        expect(own.similar).toEqual([])
+        const again = await saveWithSimilar(store, {
+          replaces: own.technique.id,
+          body: 'New steps.',
+        })
+        expect(again.similar).toEqual([])
+      })
+    })
+
+    describe('search by meaning', () => {
+      const taskGroups = [
+        ['outline', 'outlines', 'outlining', 'skeleton'],
+        ['proofread', 'proofreading', 'typos'],
+        ['document', 'doc', 'docs'],
+      ]
+
+      it('finds a technique by a query that shares no words with its trigger', async () => {
+        const store = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
+        })
+        await store.embeddingsIdle()
+        const outlining = await save(store, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        await save(store, { title: 'Proofreading', when: 'before proofreading a document' })
+        expect(await ids(store, { query: 'skeleton' })).toEqual([outlining.id])
+        expect(await ids(store, { query: 'typos' })).not.toContain(outlining.id)
+      })
+
+      it('embeds techniques saved while embeddings were off, in the background', async () => {
+        const first = await open()
+        const outlining = await save(first, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        expect(await ids(first, { query: 'skeleton' })).toEqual([])
+        await first.close()
+        const second = await open({
+          embedModel: 'fake',
+          embedderLoader: fakeLoader(createConceptEmbedder(taskGroups)),
+        })
+        await second.embeddingsIdle()
+        expect(await ids(second, { query: 'skeleton' })).toEqual([outlining.id])
+      })
+
+      it('keeps full-text matches when the model is not loaded', async () => {
+        const store = await open()
+        const outlining = await save(store, {
+          title: 'Outlining',
+          when: 'before outlining a document',
+        })
+        expect(await ids(store, { query: 'outline' })).toEqual([outlining.id])
+      })
+    })
+
+    it('expires like a memory', async () => {
+      const store = await open({ now: () => new Date('2026-11-20T12:00:00Z') })
+      const old = await save(store, { expires: '2026-11-19' })
+      expect(await ids(store, {})).toEqual([])
+      expect(await store.sweepExpired()).toEqual([old.id])
+    })
+
+    it.each([
+      ['invalid', { body: '   ' }],
+      ['too_long', { body: 'x'.repeat(12_001) }],
+      ['too_long', { when: 'w'.repeat(301) }],
+      ['invalid', { title: '' }],
+      ['invalid', { origin: 'guessed' as 'stated' }],
+      ['invalid', { scope: 'context' as const }],
+    ] as const)('rejects bad input with %s', async (code, override) => {
+      const store = await open()
+      await expect(save(store, override)).rejects.toMatchObject({ code })
+    })
+  })
+
   describe('first start', () => {
     it('creates a git repo with core.md, topics.yaml and one initial commit', async () => {
       await open()
