@@ -63,6 +63,7 @@ Reject a candidate that:
 - contains secrets, tokens, keys, passwords, private URLs with credentials, or personal or sensitive data (health, finances, addresses beyond what Satchel already holds, other people'\''s private details);
 - is not supported by its evidence quotes, is task progress, is something the repository or git already records, or is too narrow to matter again;
 - is a correction that only fixed this task: a memory must be a lesson that applies to other situations, stated as the general rule.
+When it is unclear whether a lesson generalizes beyond the task it came from, hold the candidate for the owner rather than guessing: holding is how you ask.
 Origin may be `stated` only when the evidence quote is the USER'\''s own words; otherwise it must be `inferred`: fix it when you write a new memory.
 
 A candidate with `replaces` rewrites a memory that already exists: `read` that memory first. If its origin is `stated` (the owner told us, in their own words), do not write the candidate: hold it, so the owner decides. When you do replace a memory, leave `origin` out of the call so it keeps its own (a call that sets any origin but `stated` is refused).

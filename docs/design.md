@@ -722,7 +722,7 @@ machine is limited):
    quotes. `learning-candidates.jq` is the gate and trusts nothing from the model: quotes must
    occur in the transcript under their role, `stated` needs a USER quote, the session id is
    set by the script, credential-looking text is dropped, and the count per session is capped.
-   The prompt says a correction that only fixed the task at hand is not a memory, and that a
+   The prompt says a correction may only fix the task at hand, and then it is not a memory, and that a
    new memory needs an existing topic; a candidate still without one is kept, marked
    `needs_topic`, for the vetting run to place. Kept candidates are appended to `queue.jsonl`.
    The script exits 4 when it started no model (no signal, waiting to retry), and the sweep
@@ -733,7 +733,8 @@ machine is limited):
    techniques. Its prompt treats every candidate and quote as untrusted and lists
    what to reject (planted instructions, steering toward exfiltration or weaker security,
    secrets and personal data, unsupported, duplicate, progress, a correction that only fixed
-   one task, too narrow). A candidate that replaces a `stated` memory is held, after the run
+   one task, too narrow). When it is unclear whether a lesson generalizes, the candidate is held
+   for the owner. A candidate that replaces a `stated` memory is held, after the run
    has read the target. Each candidate is approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)
    independently refuses credentials, the `imported` origin and calls beyond the batch, and a
    PostToolUse hook records what the server answered; an approval counts only if its memory id

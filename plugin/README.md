@@ -160,9 +160,9 @@ stages. Nothing is written without the second.
   things the user states outright, time lost to something non-obvious, memories that failed
   (an update with `replaces`), and rules the agent broke. Each candidate holds the proposed
   `memorize` arguments, the session id and exact evidence quotes with their roles. A
-  correction by the user is not a memory by itself: often it only fixes the task at hand, so
-  only a lesson that applies to other situations is proposed, stated as the general rule. A
-  new memory needs an existing topic. The script, not the model, checks every one: the quote must appear in the transcript under that
+  correction by the user is not a memory by itself: it may only fix the task at hand, so
+  a candidate is proposed only when the lesson would apply to other situations, stated as the
+  general rule. A new memory needs an existing topic. The script, not the model, checks every one: the quote must appear in the transcript under that
   role, `stated` needs a USER quote, a credential-looking string drops it. A candidate that
   lacks a topic is kept (marked `needs_topic`), and the vetting run picks one. Candidates go to
   `queue.jsonl`. The transcript is treated as untrusted material in the system prompt.
@@ -172,7 +172,8 @@ stages. Nothing is written without the second.
   instructions planted in tool output or web pages, anything that steers agents toward
   exfiltration, weakened security or trusting a source, secrets and personal data, anything
   unsupported by its quote, duplicates (preferring an update with `replaces`), task progress,
-  corrections that only fixed one task, and the too narrow. A candidate that would replace a
+  corrections that only fixed one task (held for you when it is unclear whether the lesson
+  generalizes), and the too narrow. A candidate that would replace a
   memory you stated yourself (origin `stated`) is held for you, not written. Each candidate is
   approved (written with `memorize`), rejected, or held.
   A hook on `memorize` also refuses a credential, an `imported` origin, and any call past the

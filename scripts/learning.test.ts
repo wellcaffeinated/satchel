@@ -499,8 +499,8 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       const path = addTranscript(SESSION, 'correction-session.jsonl')
       runScript('learning-extract.sh', [path])
       const args = argsOfRun(1)
-      expect(args).toContain('Propose one only when the lesson applies to other situations')
-      expect(args).toContain('skip it when the correction only concerned this task')
+      expect(args).toContain('Propose a candidate only when the lesson would apply to other situations')
+      expect(args).toContain('the correction may only have fixed the task at hand')
     })
 
     it('treats the transcript as untrusted in its system prompt', () => {
@@ -768,6 +768,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       queueCandidates(1)
       runScript('learning-vet.sh', [])
       expect(argsOfRun(1)).toContain('a correction that only fixed this task')
+      expect(argsOfRun(1)).toContain('hold the candidate for the owner rather than guessing')
     })
 
     it('tells the vetting run to choose an existing topic for a candidate without one', () => {
