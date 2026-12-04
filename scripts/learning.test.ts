@@ -499,7 +499,9 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       const path = addTranscript(SESSION, 'correction-session.jsonl')
       runScript('learning-extract.sh', [path])
       const args = argsOfRun(1)
-      expect(args).toContain('Propose a candidate only when the lesson would apply to other situations')
+      expect(args).toContain(
+        'Propose a candidate only when the lesson would apply to other situations',
+      )
       expect(args).toContain('the correction may only have fixed the task at hand')
     })
 
