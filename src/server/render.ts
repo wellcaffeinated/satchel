@@ -54,7 +54,7 @@ export const USAGE_RULES = [
   "- Before work that matches a topic's trigger, call `recall` with that topic.",
   '- Before writing code, unless the brief already loaded them, call `recall` with tags ["code"] and the file types involved (e.g. filetypes ["ts"]), plus tags for libraries in use, and read every page.',
   '- Repository conventions and context memories override global preferences.',
-  '- Call `memorize` when the user asks you to remember something, corrects you, states a preference, or you learn a non-obvious fact that would have saved time. One fact per call. Do not save what the repo or its docs already record.',
+  '- Call `memorize` when the user asks you to remember something, states a preference, or you learn a non-obvious fact that would have saved time. A correction often only fixes the task at hand: save it only if the lesson applies to other situations, and then as the general rule, not the one instance. One fact per call. Do not save what the repo or its docs already record.',
   '- Save memories as global unless they are true only of one repository or undertaking (scope `context`) or one machine (scope `host`). Preferences and general facts stay global even when learned while working on a particular machine.',
   '- When the user refers to an earlier session, call `find_sessions` first: it gives what each session was about, its machine and its transcript path.',
   '- Call `checkpoint` when stopping work on a thread (a branch, or any undertaking that spans conversations). A recalled checkpoint is a claim about the past: compare its commit with the repo before relying on it.',

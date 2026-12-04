@@ -314,9 +314,10 @@ Rules text (final wording belongs in `src/server/`, keep it short):
 - Before writing code, unless the brief already loaded them, call `recall` with tag `code`
   and the file types involved (plus tags for libraries in use), and read every page.
 - Repository conventions and context memories override global preferences.
-- Call `memorize` when the user asks you to remember something, corrects you, states a
-  preference, or you learn a non-obvious fact that would have saved time. One fact per
-  call. Do not save what the repo or its docs already record.
+- Call `memorize` when the user asks you to remember something, states a
+  preference, or you learn a non-obvious fact that would have saved time. A correction
+  often only fixes the task at hand: save it only if the lesson applies to other
+  situations, and then as the general rule, not the one instance. One fact per call. Do not save what the repo or its docs already record.
 - Save memories as global unless they are true only of one repository or undertaking
   (scope `context`) or one machine (scope `host`). Preferences and general facts stay global even when learned
   while working on a particular machine.

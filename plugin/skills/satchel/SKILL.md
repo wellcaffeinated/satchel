@@ -1,6 +1,6 @@
 ---
 name: satchel
-description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_technique, save_reference, read, forget, checkpoint, find_sessions). Use when the user mentions memory, remembering or forgetting something, preferences or corrections to keep, resuming work on a branch or any undertaking, an earlier session or conversation ("continue from last time"), people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
+description: How to use the Satchel memory server (MCP tools brief, recall, memorize, save_technique, save_reference, read, forget, checkpoint, find_sessions). Use when the user mentions memory, remembering or forgetting something, preferences or lessons to keep, resuming work on a branch or any undertaking, an earlier session or conversation ("continue from last time"), people, places, dates or plans worth keeping, or when a topic in the Satchel topic map matches the task.
 ---
 
 # Using Satchel memory
@@ -44,8 +44,12 @@ built-in auto memory. The tools come from the `satchel` MCP server.
 Call `memorize` when:
 
 - the user asks you to remember something,
-- the user corrects you or states a preference,
+- the user states a preference,
 - you learn a non-obvious fact that would have saved you time.
+
+A correction alone is not a reason. It often only fixes the task at hand. Save one only
+when the lesson would apply to other situations, and then save the general rule, not the
+one instance.
 
 Rules:
 
