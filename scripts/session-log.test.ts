@@ -315,6 +315,10 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       ).toThrow()
       expect(existsSync(sessionState('position'))).toBe(false)
       expect(read(join(sandbox.state, 'job.log'))).toMatch(/summary run failed/)
+      // the backoff holds a job back until its time has passed
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(0)
+      rmSync(sessionState('retry-after'))
       runScript('session-log-job.sh', [transcriptPath(), '0'])
       expect(calls()).toHaveLength(1)
       expect(read(sessionState('position')).trim()).toBe('19')
@@ -394,6 +398,17 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(calls()).toHaveLength(0)
       expect(log()).toMatch(/another run held the lock too long/)
       expect(read(sessionState('lock/pid')).trim()).toBe(`${process.pid}`)
+    })
+
+    it('skips while the session waits to retry, so a usage limit is not hit again', () => {
+      mkdirSync(sessionState('.'), { recursive: true })
+      writeFileSync(sessionState('retry-after'), `${Math.floor(Date.now() / 1000) + 3600}\n`)
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(0)
+      expect(log()).toMatch(/waiting for retry-after; skipped/)
+      writeFileSync(sessionState('retry-after'), `${Math.floor(Date.now() / 1000) - 1}\n`)
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(1)
     })
 
     it('takes over a lock whose job died', () => {

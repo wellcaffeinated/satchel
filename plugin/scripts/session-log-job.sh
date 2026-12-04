@@ -4,8 +4,10 @@
 # one tool). Started detached by the Stop and SessionEnd hooks, and run directly by the sweep.
 #   session-log-job.sh <transcript> [delay_seconds]
 # With a delay it waits, then quits if the transcript changed meanwhile (a newer turn
-# started its own job). Per session it records how many transcript lines are summarised and
-# the summary written, so the next run sends only the new lines plus that summary.
+# started its own job). It also skips while the session's retry-after (set by a failure or a
+# usage limit) is in the future. Per session it records how many transcript lines are
+# summarised and the summary written, so the next run sends only the new lines plus that
+# summary.
 # See docs/design.md "Session log" and plugin/README.md for the settings.
 
 # shellcheck source-path=SCRIPTDIR
@@ -191,6 +193,14 @@ disallowed_tools() {
 
 # ---- failures: when to try again -------------------------------------------------------
 
+# A failed run says when to try again (a usage limit's reset, or a backoff); a job started by
+# a hook honours it too, so an idle session does not hit a limit again and again.
+waiting_to_retry() {
+  retry_after=$(satchel_number "$(cat "$state/retry-after" 2>/dev/null)" 0)
+  [ "$retry_after" -gt "$(date +%s)" ]
+}
+
+# Not the session's fault, so it does not count toward giving up.
 record_usage_limit() {
   reset=$(satchel_limit_reset_epoch "$state/last-run.json")
   if [ -n "$reset" ]; then
@@ -202,7 +212,6 @@ record_usage_limit() {
   say "usage limit hit; the sweep retries after $(date -u -d "@$retry_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$retry_at")"
 }
 
-# Not the session's fault, so it does not count toward giving up.
 record_failure() { # transcript_lines
   failures=$(($(satchel_number "$(cat "$state/failures" 2>/dev/null)" 0) + 1))
   if [ "$failures" -ge "$(satchel_session_log_max_failures)" ]; then
@@ -265,6 +274,10 @@ run_once() {
   lines=$(complete_lines)
   if [ "$lines" -le "$position" ]; then
     say "nothing new"
+    return 0
+  fi
+  if waiting_to_retry; then
+    say "waiting for retry-after; skipped"
     return 0
   fi
   facts=$(jq -R -n -f "$dir_of_this_script/session-log-meta.jq" "$transcript" 2>/dev/null) || return 1
