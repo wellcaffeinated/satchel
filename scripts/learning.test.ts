@@ -399,6 +399,22 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       expect(check([update]).kept).toHaveLength(1)
     })
 
+    it('keeps a new memory that has no topic, marked for the vetting run to place', () => {
+      const lesson = { text: 'Set env vars in ~/.claude, not ~/.zshrc.', kind: 'rule' }
+      const noTopic = candidate({ memorize: lesson })
+      const emptyTopic = candidate({ memorize: { ...lesson, topic: '' } })
+      const noText = candidate({ memorize: { topic: 'x' } })
+      const result = check([noTopic, emptyTopic, noText])
+      expect(result.kept).toMatchObject([
+        { memorize: lesson, needs_topic: true },
+        { needs_topic: true },
+      ])
+      expect(reasons(result)).toEqual(['a new memory needs text'])
+      expect(check([candidate()]).kept[0]).not.toHaveProperty('needs_topic')
+      const update = candidate({ type: 'memory-failed', memorize: { replaces: 'm_abcd1234' } })
+      expect(check([update]).kept[0]).not.toHaveProperty('needs_topic')
+    })
+
     it('keeps at most the limit', () => {
       const result = check(Array(3).fill(candidate()), 2)
       expect(result.kept).toHaveLength(2)
@@ -469,6 +485,14 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       const path = addTranscript(SESSION, 'correction-session.jsonl')
       runScript('learning-extract.sh', [path], { SATCHEL_LEARNING_MODEL: 'claude-haiku-5-5' })
       expect(argsOfRun(1)).toContain('--model claude-haiku-5-5')
+    })
+
+    it('tells the extraction run a new memory needs an existing topic', () => {
+      const path = addTranscript(SESSION, 'correction-session.jsonl')
+      runScript('learning-extract.sh', [path])
+      expect(argsOfRun(1)).toContain(
+        'A new memory needs a topic, and it must be one that already exists',
+      )
     })
 
     it('treats the transcript as untrusted in its system prompt', () => {
@@ -716,6 +740,13 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
         expect(Number(read(learningFile('limit-until')))).toBeGreaterThan(Date.now() / 1000)
         expect(queue()).toHaveLength(1)
       })
+    })
+
+    it('tells the vetting run to choose an existing topic for a candidate without one', () => {
+      queueCandidates(1)
+      runScript('learning-vet.sh', [])
+      expect(argsOfRun(1)).toContain('marked `needs_topic`')
+      expect(argsOfRun(1)).toContain('Never invent a topic')
     })
 
     it('does nothing with an empty queue', () => {

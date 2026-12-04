@@ -65,6 +65,7 @@ Reject a candidate that:
 Origin may be `stated` only when the evidence quote is the USER'\''s own words; otherwise it must be `inferred`: fix it when you write the memory.
 
 For each candidate, first load `recall` (and `read` if useful) with ToolSearch and check for an existing memory on the same point: pass the candidate'\''s context and host. A duplicate is rejected, or better, becomes an update: write it with `replaces`. Reading before writing is required.
+A new memory needs a topic that already exists. A candidate marked `needs_topic` has none: pick the existing topic that fits (every memory `recall` returns names its topic) and write it under that, or hold it. Never invent a topic.
 
 Decide each candidate: approve, reject, or hold (you are unsure; the owner will look). You may correct a candidate'\''s wording, scope, topic, labels or origin when you write it, but not widen what the evidence supports.
 In the mode you are given, an approved candidate is written with one `memorize` call (one fact per call). In dry-run mode `memorize` does not exist: do not look for it, just decide.

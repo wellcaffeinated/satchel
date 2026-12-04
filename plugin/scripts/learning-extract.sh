@@ -107,9 +107,10 @@ Before proposing a new memory, load `recall` with ToolSearch and search for an e
 
 Each candidate is a JSON object:
 {"type": "correction|stated|time-lost|memory-failed|rule-broken",
- "memorize": {"text": "1-5 sentences that make sense without this conversation", "kind": "rule|fact|event|preference", "origin": "stated|inferred", "topic": "existing-topic", "scope": "global|context|host", "context": "only with scope context", "host": "only with scope host", "filetypes": ["ts"], "tags": ["code"], "about": ["person:name"], "replaces": "m_xxxxxxxx"},
+ "memorize": {"text": "1-5 sentences that make sense without this conversation", "kind": "rule|fact|event|preference", "origin": "stated|inferred", "topic": "existing-topic (required for a new memory)", "scope": "global|context|host", "context": "only with scope context", "host": "only with scope host", "filetypes": ["ts"], "tags": ["code"], "about": ["person:name"], "replaces": "m_xxxxxxxx"},
  "evidence": [{"role": "USER|ASSISTANT|TOOL", "quote": "an exact quote copied from one line of the transcript, at least 8 characters"}],
  "why": "one sentence: what the lesson is and why it will matter again"}
+A new memory needs a topic, and it must be one that already exists: find it with `recall`, never invent one. Only an update (`replaces`) may leave the topic out.
 Use origin stated only when the quote is the USER'\''s own words. Scope is global unless the lesson is true only of that repository (context) or that machine (host). Set filetypes or tags only for a rule limited to that work. Leave out fields that do not apply.
 
 Reply with only a JSON array of candidates, at most the number allowed, strongest first, and [] when there are none. No other text.'

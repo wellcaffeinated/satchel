@@ -5,7 +5,8 @@
 # A kept candidate is a queue line: its id, session, time, the proposed `memorize` arguments,
 # the evidence and why. Nothing here trusts the model: the session id is ours, an origin of
 # `stated` needs a USER quote, a quote must appear in the transcript under its role, and
-# anything that looks like a credential is dropped.
+# anything that looks like a credential is dropped. A new memory needs text; its topic may
+# be missing (see lacks_topic).
 
 def roles: ["USER", "ASSISTANT", "TOOL"];
 def kinds: ["rule", "fact", "event", "preference"];
@@ -37,8 +38,8 @@ def memorize_problem:
   (.memorize // null) as $memorize
   | if ($memorize | type) != "object" then "no memorize arguments"
     elif ($memorize.replaces // null) == null and
-         ((($memorize.text // "") | type) != "string" or ($memorize.text // "") == ""
-          or ($memorize.topic // "") == "") then "a new memory needs text and topic"
+         ((($memorize.text // "") | type) != "string" or ($memorize.text // "") == "")
+      then "a new memory needs text"
     elif ($memorize.replaces // null) != null and
          (($memorize.replaces | type) != "string" or ($memorize.replaces | test("^[mcrs]_[a-z0-9]{8}$") | not))
       then "replaces is not a memory id"
@@ -64,11 +65,17 @@ def only_memorize_fields: .memorize |= with_entries(select(.key | IN(memorize_fi
 
 def problem: type_problem // memorize_problem // evidence_problem // secret_problem;
 
+# A new memory without a topic is kept: the lesson may be real, and the vetting run chooses
+# the topic (or holds it).
+def lacks_topic: (.memorize.replaces // null) == null and ((.memorize.topic // "") == "");
+
 def queue_line($n):
-  downgrade_origin | only_memorize_fields
+  lacks_topic as $needs_topic
+  | downgrade_origin | only_memorize_fields
   | {id: "c_\($session | gsub("-"; "") | .[0:8])_\($position)_\($n)",
      session: $session, queued: $now, type, memorize, evidence: (.evidence | map({role, quote})),
-     why: (.why // "")};
+     why: (.why // "")}
+  + (if $needs_topic then {needs_topic: true} else {} end);
 
 (if type == "array" then . else [] end) as $all
 | [$all | to_entries[] | .value as $candidate | .key as $n
