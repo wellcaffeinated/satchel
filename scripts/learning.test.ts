@@ -70,7 +70,7 @@ case "$args" in
       if [ -n "$verdict" ]; then
         printf '%s\\n' "$verdict" >> "$dir/denied.jsonl"
       else
-        printf '%s' "$call" | jq -c '{tool_input, tool_response: [{type: "text", text: "Saved m_fake000\\(env.FAKE_N // "1")."}]}' | sh -c "$post"
+        printf '%s' "$call" | jq -c '{tool_input, tool_response: [{type: "text", text: (env.FAKE_REPLY // "Saved m_fake000\\(env.FAKE_N // "1").")}]}' | sh -c "$post"
       fi
       i=$((i + 1))
     done
@@ -747,6 +747,41 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       runScript('learning-vet.sh', [])
       expect(argsOfRun(1)).toContain('marked `needs_topic`')
       expect(argsOfRun(1)).toContain('Never invent a topic')
+    })
+
+    describe("the owner's own memories", () => {
+      const update = { replaces: 'm_abcd1234', text: 'Use pnpm, never npm, in every repo.' }
+      const jobLog = () => read(join(sandbox.root, 'session-log', 'job.log'))
+      const vetUpdate = (reply: string) => {
+        queueCandidates(1)
+        writeFake('vet-plan.json', {
+          memorize: [update],
+          decisions: [decision(0, 'approve', { memory_id: 'm_abcd1234' })],
+        })
+        runScript('learning-vet.sh', [], { FAKE_REPLY: reply })
+      }
+
+      it('tells the vetting run to read the target and hold a rewrite of a stated memory', () => {
+        queueCandidates(1)
+        runScript('learning-vet.sh', [])
+        expect(argsOfRun(1)).toContain('`read` that memory first')
+        expect(argsOfRun(1)).toContain('do not write the candidate: hold it')
+        expect(argsOfRun(1)).toContain('leave `origin` out of the call')
+      })
+
+      it('marks a write that replaced a stated memory for the owner, in review.jsonl and job.log', () => {
+        vetUpdate('Updated (rule, stated):\n[m_abcd1234] Use pnpm.')
+        expect(reviews().filter((entry) => entry.written)).toMatchObject([
+          { written: update, needs_owner_look: true },
+        ])
+        expect(jobLog()).toContain("NEEDS THE OWNER'S LOOK: replaced m_abcd1234")
+      })
+
+      it('does not mark an update of a memory the agents wrote', () => {
+        vetUpdate('Updated (rule, inferred):\n[m_abcd1234] Use pnpm.')
+        expect(reviews().filter((entry) => entry.written)[0]).not.toHaveProperty('needs_owner_look')
+        expect(jobLog()).not.toContain('NEEDS THE OWNER')
+      })
     })
 
     it('does nothing with an empty queue', () => {
