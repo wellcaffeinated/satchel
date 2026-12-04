@@ -17,8 +17,6 @@ SATCHEL_LEARNING_DEFAULT_SESSIONS=10
 SATCHEL_LEARNING_DEFAULT_DAYS=2
 # A failed extraction is retried after this long, doubling with each failure in a row.
 SATCHEL_LEARNING_RETRY_BASE_SECONDS=$((60 * 60))
-# The vetting and extraction runs must not both be writing the queue.
-SATCHEL_LEARNING_LOCK_STALE_MINUTES=$((60 * 3))
 # Quotes in the transcript are clipped to these lengths (errors say more than successes).
 SATCHEL_LEARNING_CLIP_ERROR=400
 SATCHEL_LEARNING_CLIP_RESULT=160
