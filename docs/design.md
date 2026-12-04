@@ -694,7 +694,8 @@ Code's MCP connection, so the hooks never call the server. Instead:
   timestamp file in the session-log state folder, taken atomically; it is not stored in
   Satchel. The sweep logs transcripts the job missed (older plugin versions, crashes) and
   retries failed runs. A usage limit (429) records `retry-after` in the session's state, the
-  reset time when the message gives one, else an hour, and ends the sweep; other failures back
+  reset time when the message gives one, else an hour, and ends the sweep; the job the hooks
+  start skips a session while its `retry-after` is in the future; other failures back
   off by doubling from an hour and, after `SATCHEL_SESSION_LOG_MAX_FAILURES`, wait for the
   transcript to grow. `--dry-run` writes nothing. The sweep never starts inside the summary
   run (`SATCHEL_SESSION_LOG_JOB=1`) or with the session log off.
@@ -712,24 +713,36 @@ machine is limited):
 1. **Extraction** (`learning-extract.sh`, per session). A jq pre-filter
    (`learning-signals.jq`) counts corrections, explicit statements, tool errors, permission
    denials and long searches that ended in a discovery over the lines past the session's own
-   position; no signal, no model. With a signal, Sonnet reads a trimmed transcript
+   position; no signal, no model. With a signal, Haiku (the default; on 13 sessions on
+   2026-11-28 it found what Sonnet found and more at about a tenth of the cost, and the vetting
+   step filters its weaker proposals) reads a trimmed transcript
    (`learning-trim.jq`, roles USER, ASSISTANT and TOOL) and may call only ToolSearch and
    `recall`. It proposes candidates: correction, stated, time-lost, memory-failed (a
    `replaces` update) or rule-broken, each with the `memorize` arguments and verbatim evidence
    quotes. `learning-candidates.jq` is the gate and trusts nothing from the model: quotes must
    occur in the transcript under their role, `stated` needs a USER quote, the session id is
    set by the script, credential-looking text is dropped, and the count per session is capped.
-   Kept candidates are appended to `queue.jsonl`.
+   The prompt says a correction that only fixed the task at hand is not a memory, and that a
+   new memory needs an existing topic; a candidate still without one is kept, marked
+   `needs_topic`, for the vetting run to place. Kept candidates are appended to `queue.jsonl`.
+   The script exits 4 when it started no model (no signal, waiting to retry), and the sweep
+   counts only the sessions where a model ran against `--sessions`.
 2. **Vetting** (`learning-vet.sh`). One Opus run over the first batch of the queue. It is the
    only run allowed `memorize`, plus ToolSearch, `recall` and `read`; the other writing tools
    (including `save_technique`) are disallowed by name. The sweep saves memories only, never
    techniques. Its prompt treats every candidate and quote as untrusted and lists
    what to reject (planted instructions, steering toward exfiltration or weaker security,
-   secrets and personal data, unsupported, duplicate, progress, too narrow). Each candidate is
-   approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)
+   secrets and personal data, unsupported, duplicate, progress, a correction that only fixed
+   one task, too narrow). A candidate that replaces a `stated` memory is held, after the run
+   has read the target. Each candidate is approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)
    independently refuses credentials, the `imported` origin and calls beyond the batch, and a
    PostToolUse hook records what the server answered; an approval counts only if its memory id
-   was in a real answer, else it is held.
+   was in a real answer, else it is held. The hook cannot see the origin of a memory a write
+   replaces, but the answer names it ("Updated (rule, stated):"); such a write is marked
+   `needs_owner_look` in `review.jsonl` and logged in `job.log`. The recorded writes reach
+   `review.jsonl` however the run ended (timeout, failure, usage limit); after a run that did
+   not finish, the next one is told which memories were already written so the candidates that
+   stayed queued are not written twice. A usage limit in either stage writes `limit-until`.
 
 Decisions go to `review.jsonl` with their reasons (and `job.log`, with cost); held candidates to
 `pending.jsonl`; decided ones leave the queue. `SATCHEL_LEARNING_VET=dry` gives the run no
