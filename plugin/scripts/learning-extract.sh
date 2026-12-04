@@ -58,15 +58,9 @@ waiting_to_retry() {
 }
 
 record_usage_limit() {
-  reset=$(satchel_limit_reset_epoch "$state/last-run.json")
-  if [ -n "$reset" ]; then
-    retry_at=$((reset + SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS))
-  else
-    retry_at=$(($(date +%s) + SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS))
-  fi
+  # Also writes limit-until, which the sweep reads to stop at once.
+  retry_at=$(satchel_learning_record_limit "$state/last-run.json")
   printf '%s\n' "$retry_at" >"$state/retry-after"
-  # The sweep reads this one to stop at once and not start the next day's sweep early.
-  printf '%s\n' "$retry_at" >"$(satchel_learning_root)/limit-until"
   say "usage limit hit"
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "satchel",
   "displayName": "Satchel",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Use a Satchel memory server from Claude Code: MCP connection (OAuth), session-start brief prompt, commit checkpoints, a session log of past sessions, a daily learning sweep that turns lessons in transcripts into vetted memories, and a usage skill.",
   "author": {
     "name": "wellcaffeinated"

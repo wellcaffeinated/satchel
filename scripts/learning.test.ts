@@ -72,6 +72,11 @@ case "$args" in
       fi
       i=$((i + 1))
     done
+    case "\${FAKE_CLAUDE_AFTER_WRITES:-}" in
+      fail) exit 1 ;;
+      limit) printf '%s\\n' "$FAKE_CLAUDE_LIMIT_AFTER_WRITES"; exit 1 ;;
+      hang) exec sleep 30 ;;
+    esac
     jq -c '{result: (.decisions | tojson), total_cost_usd: 0.5, duration_ms: 9}' "$dir/vet-plan.json"
     ;;
   *)
@@ -653,6 +658,56 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
         'c_aaaaaaaa_1_3',
         'c_aaaaaaaa_1_4',
       ])
+    })
+
+    describe('a run that stops after writing', () => {
+      const limit = JSON.stringify({ is_error: true, api_error_status: 429, result: 'limit' })
+      const stops = [
+        ['fails', { FAKE_CLAUDE_AFTER_WRITES: 'fail' }, 1],
+        ['times out', { FAKE_CLAUDE_AFTER_WRITES: 'hang', SATCHEL_LEARNING_VET_TIMEOUT: '1' }, 1],
+        [
+          'hits a usage limit',
+          { FAKE_CLAUDE_AFTER_WRITES: 'limit', FAKE_CLAUDE_LIMIT_AFTER_WRITES: limit },
+          3,
+        ],
+      ] as const
+
+      it.each(stops)('still records what it wrote when it %s', (_name, extra, status) => {
+        queueCandidates(2)
+        writeFake('vet-plan.json', { memorize: [approvedMemory], decisions: [] })
+        expect(runScript('learning-vet.sh', [], extra).status).toBe(status)
+        expect(reviews().filter((entry) => entry.written)).toMatchObject([
+          { written: { text: approvedMemory.text } },
+        ])
+        expect(queue()).toHaveLength(2)
+      })
+
+      it('tells the next run which memories were already written, then forgets them', () => {
+        queueCandidates(2)
+        writeFake('vet-plan.json', { memorize: [approvedMemory], decisions: [] })
+        runScript('learning-vet.sh', [], { FAKE_CLAUDE_AFTER_WRITES: 'fail' })
+        writeFake('vet-plan.json', {
+          memorize: [],
+          decisions: [decision(0, 'reject'), decision(1, 'reject')],
+        })
+        expect(runScript('learning-vet.sh', []).status).toBe(0)
+        const prompt = read(fakeFile('prompt-2.txt'))
+        expect(prompt).toContain('<already_written>')
+        expect(prompt).toContain('"memory_id":"m_fake0001"')
+        expect(prompt).toContain('This repository uses pnpm, never npm.')
+        expect(argsOfRun(2)).toContain('already written as')
+        // settled: the third run is not told again
+        queueCandidates(1)
+        runScript('learning-vet.sh', [])
+        expect(read(fakeFile('prompt-3.txt'))).not.toContain('<already_written>')
+      })
+
+      it('writes limit-until when it hits a usage limit', () => {
+        queueCandidates(1)
+        runScript('learning-vet.sh', [], { FAKE_CLAUDE_FAIL: '', FAKE_CLAUDE_LIMIT: limit })
+        expect(Number(read(learningFile('limit-until')))).toBeGreaterThan(Date.now() / 1000)
+        expect(queue()).toHaveLength(1)
+      })
     })
 
     it('does nothing with an empty queue', () => {

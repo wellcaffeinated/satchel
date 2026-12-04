@@ -26,6 +26,20 @@ SATCHEL_LEARNING_CLIP_RESULT=160
 # Satchel's tools that write, under both names the server's tools can have.
 SATCHEL_LEARNING_WRITE_TOOLS="memorize forget save_reference save_technique checkpoint log_session"
 
+# Records that the sweep hit a usage limit, for the sweep to read: it stops, and does not
+# start again early. Prints the time (epoch seconds) after which to try again.
+satchel_learning_record_limit() { # result_json_file
+  limit_reset=$(satchel_limit_reset_epoch "$1")
+  if [ -n "$limit_reset" ]; then
+    limit_retry_at=$((limit_reset + SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS))
+  else
+    limit_retry_at=$(($(date +%s) + SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS))
+  fi
+  mkdir -p "$(satchel_learning_root)" 2>/dev/null
+  printf '%s\n' "$limit_retry_at" >"$(satchel_learning_root)/limit-until"
+  printf '%s\n' "$limit_retry_at"
+}
+
 # Where the learning sweep keeps its state: apart from the session log's, which has its own
 # lifetime. Not CLAUDE_PLUGIN_DATA, for the same reasons as the session log.
 satchel_learning_root() {

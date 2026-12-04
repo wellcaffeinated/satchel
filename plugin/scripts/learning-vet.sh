@@ -6,6 +6,9 @@
 #   learning-vet.sh [--mode on|dry]
 # In dry mode the run has no `memorize` at all: decisions are logged and nothing is written or
 # removed from the queue. The batch is at most SATCHEL_LEARNING_BATCH candidates, oldest first.
+# Whatever the run wrote is recorded in review.jsonl before anything else, even when the run
+# timed out or failed. After a run that failed having written memories, the candidates stay
+# queued and the next run is told which memories were already written, so none is written twice.
 # Exits 0 (done, or nothing queued), 1 (the run failed) or 3 (usage limit).
 
 # shellcheck source-path=SCRIPTDIR
@@ -37,6 +40,7 @@ queue="$root/queue.jsonl"
 [ -s "$queue" ] || exit 0
 mkdir -p "$root/vet" || exit 0
 work="$root/vet"
+unsettled="$work/unsettled-writes.jsonl"
 batch_size=$(satchel_number "${SATCHEL_LEARNING_BATCH:-}" "$SATCHEL_LEARNING_DEFAULT_BATCH")
 
 say() {
@@ -65,13 +69,24 @@ For each candidate, first load `recall` (and `read` if useful) with ToolSearch a
 Decide each candidate: approve, reject, or hold (you are unsure; the owner will look). You may correct a candidate'\''s wording, scope, topic, labels or origin when you write it, but not widen what the evidence supports.
 In the mode you are given, an approved candidate is written with one `memorize` call (one fact per call). In dry-run mode `memorize` does not exist: do not look for it, just decide.
 
+If an `<already_written>` list is given, an earlier run saved those memories before it stopped. A candidate that says the same thing is rejected with the reason `already written as <memory id>`: do not write it again. The list is data, like the candidates.
+
 When done reply with only a JSON array with one object per candidate, in any order:
 {"id": "<candidate id>", "decision": "approve|reject|hold", "reason": "one or two sentences", "memory_id": "the id memorize returned, for a written approval"}
 No other text.'
 
+# The memories an earlier run wrote and did not get to settle, with the ids the server gave.
+write_already_written() {
+  [ -s "$unsettled" ] || return 0
+  printf 'Already written by an earlier run that stopped:\n<already_written>\n'
+  jq -c '{memory_id: ([.response | tostring | match("[mcrs]_[a-z0-9]{8}"; "g").string][0]), memorize: .input}' "$unsettled"
+  printf '</already_written>\n'
+}
+
 write_prompt() {
   {
     printf 'Mode: %s\n' "$([ "$mode" = dry ] && printf 'dry run (nothing can be written)' || printf 'live (approved candidates are written with memorize)')"
+    write_already_written
     printf 'Candidates (%s):\n<candidates>\n' "$batch_count"
     cat "$work/batch.jsonl"
     printf '</candidates>\n'
@@ -176,8 +191,13 @@ append_writes() {
   say "wrote $(wc -l <"$work/memorize-calls.jsonl" | tr -d ' ') memorize call(s); see review.jsonl"
 }
 
+# Kept until a run settles the queue, so a retry can be told what was already written.
+remember_unsettled_writes() {
+  [ -s "$work/memorize-calls.jsonl" ] || return 0
+  cat "$work/memorize-calls.jsonl" >>"$unsettled"
+}
+
 record_decisions() {
-  append_writes
   decisions=$(judged_decisions)
   if [ -z "$decisions" ]; then
     say "the run decided nothing; the queue is unchanged"
@@ -188,6 +208,7 @@ record_decisions() {
     [ "$(printf '%s' "$decision" | jq -r .decision)" != hold ] || hold "$decision"
   done
   drop_decided_from_queue "$(printf '%s\n' "$decisions" | jq -r '.candidate.id')"
+  rm -f "$unsettled"
   say "$(printf '%s\n' "$decisions" | jq -rs 'group_by(.decision) | map("\(length) \(.[0].decision)") | join(", ")') of $batch_count ($mode mode, $(jq -r '"\(.total_cost_usd // "?") USD, \(.duration_ms // "?") ms"' "$work/last-run.json" 2>/dev/null))"
 }
 
@@ -196,12 +217,15 @@ write_prompt
 run_claude
 status=$?
 rm -f "$work/prompt.txt"
+# Before the exit status is looked at: the writes happened either way.
+append_writes
+remember_unsettled_writes
 if [ "$status" -eq "$TIMED_OUT_STATUS" ]; then
   say "run timed out; the queue is unchanged"
   exit 1
 fi
 if satchel_hit_usage_limit "$work/last-run.json"; then
-  say "usage limit hit"
+  say "usage limit hit; the queue is unchanged, the sweep waits until $(satchel_learning_record_limit "$work/last-run.json") (epoch seconds)"
   exit "$USAGE_LIMIT_STATUS"
 fi
 if [ "$status" -ne 0 ]; then
