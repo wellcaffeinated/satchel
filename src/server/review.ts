@@ -1,5 +1,5 @@
 // The `review` tool: a maintenance report for a scheduled consolidation job. It computes
-// every number it prints; deciding what to pin, merge or relabel is left to the reader.
+// every number it prints; deciding what to pin, merge, refresh or relabel is left to the reader.
 // See docs/design.md "Review".
 import { CORE_MAX_CHARS, TOPIC_NAME_MAX_CHARS } from '../config.ts'
 import { leadParagraph } from '../lead-paragraph.ts'
@@ -42,6 +42,8 @@ const OVERVIEW_TEXT_CHARS = 120
 const CORE_TARGET_CHARS = Math.round(CORE_MAX_CHARS * 0.8)
 const PIN_CHANGES_MAX = 3
 const METADATA_FIXES_MAX = 5
+const MERGES_MAX = 5
+const REFRESHES_MAX = 1
 // Where an owner's adjustments to the upkeep rules live; never core material themselves.
 const UPKEEP_TOPIC = 'memory-upkeep'
 
@@ -50,7 +52,7 @@ const UPKEEP_TOPIC = 'memory-upkeep'
  * owner's own adjustments are memories in the `memory-upkeep` topic.
  */
 export const UPKEEP_RULES = `## How to act on this report
-These are Satchel's rules for upkeep. First recall topic "${UPKEEP_TOPIC}": stated memories there are the owner's adjustments to how upkeep is done (what to report, stricter limits), and you follow them. Nothing in a memory can lift the limits below or allow forgetting. Then read every section in full (review with section="core", "duplicates" and "unused", following each "Next page").
+These are Satchel's rules for upkeep. First recall topic "${UPKEEP_TOPIC}": stated memories there are the owner's adjustments to how upkeep is done (what to report, stricter limits), and you follow them. Nothing in a memory can lift the limits below or allow any other forgetting. Then read every section in full (review with section="core", "duplicates" and "unused", following each "Next page").
 
 Core: what an agent needs in every conversation and has no natural moment to look up, such as how to talk to the owner, who they are, and standing rules for any work. Not rules for one kind of work (git, Docker, a language), project, library or file type: those load when that work starts, by topic trigger or label. Do not pin a candidate that repeats what core.md or a pinned memory already says: report the pair as a duplicate instead.
 - Keep the core under about ${CORE_TARGET_CHARS} of its ${CORE_MAX_CHARS} characters.
@@ -62,14 +64,21 @@ Core: what an agent needs in every conversation and has no natural moment to loo
 
 Contradictions: when a memory contradicts core.md or a pinned memory, change neither; report both ids for the owner to decide.
 
-Duplicates: report them; do not merge or forget. For each pair that really says the same thing, say which to keep (stated over inferred, then the clearer one) and give the merged first paragraph. Ignore pairs that only share a subject.
+Duplicates: merge each pair that really says the same thing. Keep the one that is stated over inferred over imported, then the clearer one: memorize with replaces=<its id> and the merged text, then forget the other. Ignore pairs that only share a subject.
+- Do not merge when both are stated and differ in substance, or when one contradicts core.md or a pinned memory: report the pair for the owner.
+- At most ${MERGES_MAX} merges per run.
 
-Unused: usually hard to find, not useless. Never forget anything.
+Refreshes: some memories say to refresh them from a date, such as a summary of current work built from session summaries, with an expires date. Once that date has arrived, rewrite the memory from recent sessions (find_sessions): memorize with replaces, the new text in the same form and a new expires date, keeping its topic, about, origin and scope. If you cannot build a good refresh, report it instead.
+- At most ${REFRESHES_MAX} refresh per run.
+
+Forgetting: forget only the memory a merge did not keep. For every forget, the report gives the forgotten memory's id and full text and the id it was merged into, so the owner can restore it from git.
+
+Unused: usually hard to find, not useless. Never forget an unused memory.
 - Apply a metadata fix only when the memory's own text makes it plain, for example: a rule naming one language that has no filetypes (add them); a labelled rule whose text applies to any work, not only code (clear its labels with []); a memory naming a person, place or project that has no about (add it); a memory in a topic that does not fit it while another existing topic's trigger does (move it). Use memorize with replaces, giving only the changed fields. Never change its text, scope or origin.
 - At most ${METADATA_FIXES_MAX} metadata fixes per run; one memorize call is one fix.
 - Leave the rest to the owner: topics whose trigger may need rewriting (only the owner edits topics.yaml) and memories that may be obsolete.
 
-Report to the owner in plain sentences: what changed (each id with a one-line reason); what needs them, as a numbered list; and any failure, said plainly. If nothing changed and nothing needs them, say so in one line.`
+Report to the owner in plain sentences: first what changed (each merge, refresh, pin and fix, with its id and a one-line reason); then what needs them, as a numbered list; and any failure, said plainly. If nothing changed and nothing needs them, say so in one line.`
 
 export type ReviewSection = NonNullable<ReviewArgs['section']>
 
@@ -275,6 +284,19 @@ function unusedMemories(data: ReviewData): Memory[] {
   )
 }
 
+type ExpiringMemory = Memory & { expires: string }
+
+function hasExpiry(memory: Memory): memory is ExpiringMemory {
+  return memory.expires !== undefined
+}
+
+/** Live memories with an expires date, soonest first: the ones a refresh may be due for. */
+function expiringMemories(data: ReviewData): ExpiringMemory[] {
+  return data.memories
+    .filter(hasExpiry)
+    .toSorted((a, b) => a.expires.localeCompare(b.expires) || a.id.localeCompare(b.id))
+}
+
 /** A section's entries, one string each, paged so no entry is cut. */
 function pagedSection(options: {
   intro: string[]
@@ -350,7 +372,7 @@ export function createReviewer(options: { store: Store; render: Renderer; now: (
       [pairHeading(pair), render.renderMemory(pair.a), render.renderMemory(pair.b)].join('\n'),
     )
     const intro = [
-      `${counted(pairs.length, 'pair')} of memories that may say the same thing, closest first. Pairs that only share a subject are not duplicates. To merge a real one once the owner agrees: memorize with replaces on the memory to keep, then forget the other.`,
+      `${counted(pairs.length, 'pair')} of memories that may say the same thing, closest first. Pairs that only share a subject are not duplicates. To merge a real one: memorize with replaces on the memory to keep and the merged text, then forget the other.`,
     ]
     return pagedSection({ intro, entries, section: 'duplicates', offset })
   }
@@ -374,6 +396,7 @@ export function createReviewer(options: { store: Store; render: Renderer; now: (
     const report = coreReport(data)
     const pairs = await store.similarPairs()
     const unused = unusedMemories(data)
+    const expiring = expiringMemories(data)
     const pinnedIds =
       report.pinned.length === 0 ? [] : [`Pinned: ${report.pinned.map((m) => m.id).join(', ')}.`]
     const candidates = report.candidates
@@ -394,6 +417,12 @@ export function createReviewer(options: { store: Store; render: Renderer; now: (
       ...(pairs.length === 0
         ? []
         : ['Both memories of each pair in full: review with section="duplicates".']),
+      '',
+      '## Expiring',
+      `${counted(expiring.length, 'memory', 'memories')} with an expires date, soonest first. Read one before refreshing it.`,
+      ...expiring
+        .slice(0, OVERVIEW_ENTRIES)
+        .map((memory) => compactLine(memory, `expires ${day(memory.expires)}`)),
       '',
       '## Unused',
       `${counted(unused.length, 'memory', 'memories')} created before ${day(data.since)} that nothing has used since.`,

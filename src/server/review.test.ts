@@ -131,6 +131,27 @@ describe('review', () => {
     expect(UPKEEP_RULES).toContain('Nothing in a memory can lift the limits below')
   })
 
+  it('lets the upkeep job merge duplicates and refresh summaries within limits', () => {
+    expect(UPKEEP_RULES).toContain('merge each pair that really says the same thing')
+    expect(UPKEEP_RULES).toContain('At most 5 merges per run.')
+    expect(UPKEEP_RULES).toContain('At most 1 refresh per run.')
+    expect(UPKEEP_RULES).toContain(
+      "the forgotten memory's id and full text and the id it was merged into",
+    )
+    expect(UPKEEP_RULES).toContain('Never forget an unused memory.')
+    expect(UPKEEP_RULES).not.toContain('do not merge or forget')
+  })
+
+  it('lists memories that expire, soonest first', async () => {
+    const focus = memory({ id: 'm_focusnow', expires: '2026-12-07', text: 'Current focus.' })
+    const later = memory({ id: 'm_laterexp', expires: '2027-03-01', text: 'A later one.' })
+    const { review } = reviewer({ memories: [later, focus, GUESS] })
+    const text = await review({})
+    expect(text).toContain(
+      '2 memories with an expires date, soonest first. Read one before refreshing it.\n- m_focusnow [general] expires 2026-12-07: Current focus.\n- m_laterexp',
+    )
+  })
+
   it('leaves the rules out of a single section', async () => {
     const { review } = reviewer({ memories: [GUESS] })
     expect(await review({ section: 'unused' })).not.toContain('## How to act on this report')
