@@ -15,8 +15,6 @@ transcript=$1
 skip=$(satchel_number "${2:-}" 0)
 take=${3:-}
 TOOLS_PER_LINE_MAX=12
-# Of the characters kept when cutting, the share taken from the start (the session's purpose).
-HEAD_SHARE_PERCENT=25
 
 selected_lines() {
   if [ -n "$take" ]; then
@@ -46,32 +44,7 @@ merge_tool_runs() {
   '
 }
 
-# Drops the bytes of a character that a byte-count cut split in two.
-whole_characters() {
-  if command -v iconv >/dev/null 2>&1; then
-    # iconv -c drops the invalid bytes and then exits 1 for them; that is the point here.
-    iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
-  else
-    cat
-  fi
-}
-
-# Keeps the first and last parts of a long text, with a marker saying how much was dropped.
-cut_to_size() {
-  max=$(satchel_number "${SATCHEL_SESSION_LOG_MAX_BYTES:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MAX_BYTES")
-  text=$(cat)
-  size=$(printf '%s' "$text" | wc -c | tr -d ' ')
-  if [ "$size" -le "$max" ]; then
-    printf '%s\n' "$text"
-    return
-  fi
-  head_chars=$((max * HEAD_SHARE_PERCENT / 100))
-  tail_chars=$((max - head_chars))
-  printf '%s' "$text" | head -c "$head_chars" | whole_characters
-  printf '\n[... about %s bytes left out ...]\n' "$((size - max))"
-  printf '%s\n' "$text" | tail -c "$tail_chars" | whole_characters
-}
-
 [ -f "$transcript" ] || exit 1
 selected_lines | jq -R -r -f "$dir_of_this_script/session-log-trim.jq" 2>/dev/null |
-  merge_tool_runs | cut_to_size
+  merge_tool_runs |
+  satchel_cut_to_size "$(satchel_number "${SATCHEL_SESSION_LOG_MAX_BYTES:-}" "$SATCHEL_SESSION_LOG_DEFAULT_MAX_BYTES")"

@@ -53,6 +53,10 @@ printf '%s\\n' "$args" > "$dir/args-$n.txt"
 printf '%s\\n' "\${SATCHEL_SESSION_LOG_JOB:-unset}" > "$dir/job-env-$n.txt"
 [ -n "\${FAKE_CLAUDE_SLEEP:-}" ] && sleep "$FAKE_CLAUDE_SLEEP"
 [ -n "\${FAKE_CLAUDE_FAIL:-}" ] && exit 1
+if [ -n "\${FAKE_CLAUDE_LIMIT:-}" ]; then
+  printf '%s\\n' "$FAKE_CLAUDE_LIMIT"
+  exit 1
+fi
 pre=$(printf '%s' "$settings" | jq -r '.hooks.PreToolUse[0].hooks[0].command')
 post=$(printf '%s' "$settings" | jq -r '.hooks.PostToolUse[0].hooks[0].command')
 call='{"tool_name":"mcp__satchel__log_session","tool_input":{"session_id":"made-up","host":"wrong","summary":"Summary number '"$n"'.","topics":["checkout"]}}'
@@ -311,6 +315,10 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       ).toThrow()
       expect(existsSync(sessionState('position'))).toBe(false)
       expect(read(join(sandbox.state, 'job.log'))).toMatch(/summary run failed/)
+      // the backoff holds a job back until its time has passed
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(0)
+      rmSync(sessionState('retry-after'))
       runScript('session-log-job.sh', [transcriptPath(), '0'])
       expect(calls()).toHaveLength(1)
       expect(read(sessionState('position')).trim()).toBe('19')
@@ -390,6 +398,17 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(calls()).toHaveLength(0)
       expect(log()).toMatch(/another run held the lock too long/)
       expect(read(sessionState('lock/pid')).trim()).toBe(`${process.pid}`)
+    })
+
+    it('skips while the session waits to retry, so a usage limit is not hit again', () => {
+      mkdirSync(sessionState('.'), { recursive: true })
+      writeFileSync(sessionState('retry-after'), `${Math.floor(Date.now() / 1000) + 3600}\n`)
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(0)
+      expect(log()).toMatch(/waiting for retry-after; skipped/)
+      writeFileSync(sessionState('retry-after'), `${Math.floor(Date.now() / 1000) - 1}\n`)
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(calls()).toHaveLength(1)
     })
 
     it('takes over a lock whose job died', () => {
@@ -488,6 +507,74 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(read(fakeFile('count'))).toBe('')
     })
 
+    describe('the automatic sweep at SessionStart', () => {
+      const sweepLog = () => read(join(sandbox.state, 'job.log'))
+      const sweepsStarted = () =>
+        sweepLog()
+          .split('\n')
+          .filter((line) => line.startsWith('logging ')).length
+      const staleTranscript = () => {
+        const path = writeTranscript(
+          sandbox,
+          join(sandbox.claudeDir, 'projects', '-work-shop', 'dddd-stale.jsonl'),
+        )
+        const then = new Date(Date.now() - 1000 * 60 * 30)
+        utimesSync(path, then, then)
+        return path
+      }
+
+      it('starts the sweep detached, which logs what was missed', async () => {
+        staleTranscript()
+        const started = Date.now()
+        runHook('session-start.sh', {}, { FAKE_CLAUDE_SLEEP: '3' })
+        expect(Date.now() - started).toBeLessThan(1000)
+        await waitFor(() => sweepsStarted() === 1)
+      })
+
+      it('runs at most once per interval, even when sessions start together', async () => {
+        staleTranscript()
+        const starts = Array.from({ length: 6 }, () =>
+          execFileSync('sh', ['-c', `sh '${join(SCRIPTS, 'session-start.sh')}' </dev/null &`], {
+            env: env({ FAKE_CLAUDE_SLEEP: '1' }),
+          }),
+        )
+        expect(starts).toHaveLength(6)
+        await delay(1500)
+        runHook('session-start.sh', {})
+        await delay(1000)
+        expect(read(join(sandbox.state, 'sweep-last')).trim()).toMatch(/^\d+$/)
+        expect(sweepsStarted()).toBe(1)
+        writeFileSync(join(sandbox.state, 'sweep-last'), '1\n')
+        runHook('session-start.sh', {})
+        await waitFor(() => read(join(sandbox.state, 'sweep-last')).trim() !== '1')
+      })
+
+      it('stays off inside the job, when the log is off, and when the sweep is switched off', async () => {
+        staleTranscript()
+        runHook('session-start.sh', {}, { SATCHEL_SESSION_LOG_JOB: '1' })
+        runHook('session-start.sh', {}, { SATCHEL_SESSION_LOG: 'off' })
+        runHook('session-start.sh', {}, { SATCHEL_SESSION_LOG_SWEEP: 'off' })
+        runHook('session-start.sh', {}, { SATCHEL_SESSION_LOG_SWEEP: '0' })
+        runHook('session-start.sh', {}, { SATCHEL_URL: '' })
+        await delay(1000)
+        expect(read(fakeFile('count'))).toBe('')
+        expect(existsSync(join(sandbox.state, 'sweep-last'))).toBe(false)
+      })
+
+      it('takes a gate left behind by a killed hook once it is old', async () => {
+        staleTranscript()
+        const gate = join(sandbox.state, 'sweep.gate')
+        mkdirSync(gate, { recursive: true })
+        runHook('session-start.sh', {})
+        await delay(500)
+        expect(read(fakeFile('count'))).toBe('')
+        const then = new Date(Date.now() - 1000 * 60 * 5)
+        utimesSync(gate, then, then)
+        runHook('session-start.sh', {})
+        await waitFor(() => calls().length === 1)
+      })
+    })
+
     it('every Satchel hook stays quiet inside the job, so its own run is never logged', async () => {
       const job = { SATCHEL_SESSION_LOG_JOB: '1', SATCHEL_SESSION_LOG_IDLE: '0' }
       const input = { transcript_path: transcriptPath() }
@@ -580,6 +667,91 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       ageMinutes(old, 60 * 24 * 40)
       runScript('session-log-sweep.sh', [])
       expect(existsSync(old)).toBe(false)
+    })
+
+    it('--dry-run writes nothing, not even a state folder per transcript', () => {
+      const pending = writeTranscript(sandbox, join(projectDir(), 'bbbb-pending.jsonl'))
+      ageMinutes(pending, 30)
+      expect(runScript('session-log-sweep.sh', ['--dry-run'])).toBe(`would log ${pending}\n`)
+      expect(existsSync(sandbox.state)).toBe(false)
+    })
+
+    describe('retrying failures', () => {
+      const quiet = { SATCHEL_SESSION_LOG_IDLE: `${60 * 10}` }
+      const retryAfter = () => Number(read(join(sandbox.state, 'bbbb-pending', 'retry-after')))
+      const nowSeconds = () => Math.floor(Date.now() / 1000)
+      const pendingState = (name: string) => join(sandbox.state, 'bbbb-pending', name)
+      const usageLimit = (message: string) =>
+        JSON.stringify({
+          is_error: true,
+          api_error_status: 429,
+          api_error: 'usage_limit_reached',
+          result: message,
+        })
+      let pending = ''
+
+      beforeEach(() => {
+        pending = writeTranscript(sandbox, join(projectDir(), 'bbbb-pending.jsonl'))
+        ageMinutes(pending, 30)
+      })
+
+      it('waits out a usage limit until its stated reset, and stops the sweep at it', () => {
+        const other = writeTranscript(sandbox, join(projectDir(), 'cccc-other.jsonl'))
+        ageMinutes(other, 40)
+        const limit = usageLimit("You've hit your 5-hour limit · resets 9pm (America/Toronto)")
+        runScript('session-log-sweep.sh', [], { ...quiet, FAKE_CLAUDE_LIMIT: limit })
+        expect(read(fakeFile('count')).trim()).toBe('1')
+        expect(existsSync(pendingState('position'))).toBe(false)
+        expect(existsSync(pendingState('failures'))).toBe(false)
+        const secondsAway = retryAfter() - nowSeconds()
+        expect(secondsAway).toBeGreaterThan(0)
+        expect(secondsAway).toBeLessThanOrEqual(60 * 60 * 24 + 60)
+        expect(read(join(sandbox.state, 'job.log'))).toMatch(/usage limit hit/)
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe(`would log ${other}\n`)
+      })
+
+      it('falls back to an hour when the limit message names no reset time', () => {
+        const limit = usageLimit('Usage limit reached. Try again later.')
+        runScript('session-log-sweep.sh', [], { ...quiet, FAKE_CLAUDE_LIMIT: limit })
+        const secondsAway = retryAfter() - nowSeconds()
+        expect(secondsAway).toBeGreaterThan(60 * 60 - 60)
+        expect(secondsAway).toBeLessThanOrEqual(60 * 60)
+      })
+
+      it('retries once the retry time has passed, and clears it on success', () => {
+        runScript('session-log-sweep.sh', [], { ...quiet, FAKE_CLAUDE_FAIL: '1' })
+        expect(read(pendingState('failures')).trim()).toBe('1')
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe('')
+        writeFileSync(pendingState('retry-after'), `${nowSeconds() - 1}\n`)
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe(
+          `would log ${pending}\n`,
+        )
+        runScript('session-log-sweep.sh', [], quiet)
+        expect(calls().map((call) => call.session_id)).toEqual(['bbbb-pending'])
+        expect(existsSync(pendingState('failures'))).toBe(false)
+        expect(existsSync(pendingState('retry-after'))).toBe(false)
+      })
+
+      it('doubles the wait with each failure, then gives up until the session grows', () => {
+        const failing = { ...quiet, FAKE_CLAUDE_FAIL: '1', SATCHEL_SESSION_LOG_MAX_FAILURES: '3' }
+        const expireRetry = () =>
+          writeFileSync(pendingState('retry-after'), `${nowSeconds() - 1}\n`)
+        runScript('session-log-sweep.sh', [], failing)
+        expect(retryAfter() - nowSeconds()).toBeLessThanOrEqual(60 * 60)
+        expireRetry()
+        runScript('session-log-sweep.sh', [], failing)
+        expect(retryAfter() - nowSeconds()).toBeGreaterThan(60 * 60)
+        expireRetry()
+        runScript('session-log-sweep.sh', [], failing)
+        expect(read(fakeFile('count')).trim()).toBe('3')
+        expect(existsSync(pendingState('retry-after'))).toBe(false)
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe('')
+        appendFileSync(pending, userLine('one more thing to do', '2026-11-20T12:00:00Z'))
+        ageMinutes(pending, 30)
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe(
+          `would log ${pending}\n`,
+        )
+      })
     })
 
     it('refuses to run when the session log is off, and on unknown arguments', () => {

@@ -4,8 +4,10 @@
 # one tool). Started detached by the Stop and SessionEnd hooks, and run directly by the sweep.
 #   session-log-job.sh <transcript> [delay_seconds]
 # With a delay it waits, then quits if the transcript changed meanwhile (a newer turn
-# started its own job). Per session it records how many transcript lines are summarised and
-# the summary written, so the next run sends only the new lines plus that summary.
+# started its own job). It also skips while the session's retry-after (set by a failure or a
+# usage limit) is in the future. Per session it records how many transcript lines are
+# summarised and the summary written, so the next run sends only the new lines plus that
+# summary.
 # See docs/design.md "Session log" and plugin/README.md for the settings.
 
 # shellcheck source-path=SCRIPTDIR
@@ -189,19 +191,45 @@ disallowed_tools() {
   done
 }
 
-# Runs a command for at most `seconds`, then stops it; exit status 124 means it was stopped.
-# Without a `timeout` command (stock macOS) the command runs unbounded.
-with_time_limit() { # seconds command...
-  seconds=$1
-  shift
-  if command -v timeout >/dev/null 2>&1; then
-    timeout -k 10 "$seconds" "$@"
-  else
-    "$@"
-  fi
+# ---- failures: when to try again -------------------------------------------------------
+
+# A failed run says when to try again (a usage limit's reset, or a backoff); a job started by
+# a hook honours it too, so an idle session does not hit a limit again and again.
+waiting_to_retry() {
+  retry_after=$(satchel_number "$(cat "$state/retry-after" 2>/dev/null)" 0)
+  [ "$retry_after" -gt "$(date +%s)" ]
 }
 
-TIMED_OUT_STATUS=124
+# Not the session's fault, so it does not count toward giving up.
+record_usage_limit() {
+  reset=$(satchel_limit_reset_epoch "$state/last-run.json")
+  if [ -n "$reset" ]; then
+    retry_at=$((reset + SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS))
+  else
+    retry_at=$(($(date +%s) + SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS))
+  fi
+  printf '%s\n' "$retry_at" >"$state/retry-after"
+  say "usage limit hit; the sweep retries after $(date -u -d "@$retry_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$retry_at")"
+}
+
+record_failure() { # transcript_lines
+  failures=$(($(satchel_number "$(cat "$state/failures" 2>/dev/null)" 0) + 1))
+  if [ "$failures" -ge "$(satchel_session_log_max_failures)" ]; then
+    # Reuses the too-short marker: the sweep skips the session until the transcript grows.
+    printf '%s\n' "$1" >"$state/short"
+    rm -f "$state/failures" "$state/retry-after"
+    say "failed $failures times in a row; the sweep gives up until the session grows"
+    return 0
+  fi
+  printf '%s\n' "$failures" >"$state/failures"
+  backoff=$((SATCHEL_SESSION_LOG_RETRY_BASE_SECONDS * (1 << (failures - 1))))
+  printf '%s\n' "$(($(date +%s) + backoff))" >"$state/retry-after"
+}
+
+record_success() { # transcript_lines
+  printf '%s\n' "$1" >"$state/position"
+  rm -f "$state/failures" "$state/retry-after"
+}
 
 summarise() { # new_text facts_json context
   write_meta "$2" "$3"
@@ -216,7 +244,7 @@ summarise() { # new_text facts_json context
     cd "$state" || exit 1
     SATCHEL_SESSION_LOG_JOB=1 SATCHEL_SESSION_LOG_META="$state/meta.json" \
       SATCHEL_SESSION_LOG_RECORD="$record" ENABLE_TOOL_SEARCH=true \
-      with_time_limit "$(satchel_session_log_timeout)" \
+      satchel_with_time_limit "$(satchel_session_log_timeout)" \
       "$claude_command" -p --model "$model" --no-session-persistence \
       --tools ToolSearch \
       --allowedTools "ToolSearch mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session" \
@@ -234,6 +262,7 @@ summarise() { # new_text facts_json context
   fi
   if ! grep -q 'Session log s_' "$record" 2>/dev/null; then
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
+    satchel_hit_usage_limit "$state/last-run.json" && return "$USAGE_LIMIT_STATUS"
     return 1
   fi
   jq -c '.input | {summary, topics, related}' "$record" >"$state/summary.json"
@@ -245,6 +274,10 @@ run_once() {
   lines=$(complete_lines)
   if [ "$lines" -le "$position" ]; then
     say "nothing new"
+    return 0
+  fi
+  if waiting_to_retry; then
+    say "waiting for retry-after; skipped"
     return 0
   fi
   facts=$(jq -R -n -f "$dir_of_this_script/session-log-meta.jq" "$transcript" 2>/dev/null) || return 1
@@ -266,8 +299,18 @@ run_once() {
     return 0
   fi
   cwd=$(printf '%s' "$facts" | jq -r '.cwd // empty')
-  summarise "$new_text" "$facts" "$(context_of "${cwd:-$PWD}")" || return 1
-  printf '%s\n' "$lines" >"$state/position"
+  summarise "$new_text" "$facts" "$(context_of "${cwd:-$PWD}")"
+  outcome=$?
+  if [ "$outcome" -eq 0 ]; then
+    record_success "$lines"
+    return 0
+  fi
+  if [ "$outcome" -eq "$USAGE_LIMIT_STATUS" ]; then
+    record_usage_limit
+  else
+    record_failure "$lines"
+  fi
+  return "$outcome"
 }
 
 if ! stayed_quiet; then

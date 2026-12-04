@@ -703,7 +703,68 @@ Code's MCP connection, so the hooks never call the server. Instead:
   `--settings` hooks fill the session's facts (id, host, context, thread, paths, times) into
   the call and record the result. The `claude -p` run is how a hook-started job reaches the
   server through Claude Code's OAuth connection without holding a credential. Details,
-  settings and the cron sweep: `plugin/README.md`, "Session log".
+  settings and the sweep: `plugin/README.md`, "Session log".
+- `SessionStart` also starts the sweep (`session-log-sweep.sh`), detached, at most once per
+  `SATCHEL_SESSION_LOG_SWEEP` seconds (an hour) per machine. The throttle is a local
+  timestamp file in the session-log state folder, taken atomically; it is not stored in
+  Satchel. The sweep logs transcripts the job missed (older plugin versions, crashes) and
+  retries failed runs. A usage limit (429) records `retry-after` in the session's state, the
+  reset time when the message gives one, else an hour, and ends the sweep; the job the hooks
+  start skips a session while its `retry-after` is in the future; other failures back
+  off by doubling from an hour and, after `SATCHEL_SESSION_LOG_MAX_FAILURES`, wait for the
+  transcript to grow. `--dry-run` writes nothing. The sweep never starts inside the summary
+  run (`SATCHEL_SESSION_LOG_JOB=1`) or with the session log off.
+
+- `SessionStart` also starts the learning sweep (`learning-sweep.sh`), detached, at most once
+  per `SATCHEL_LEARNING_SWEEP` seconds (a day) per machine, with its own local timestamp.
+  See "Learning sweep".
+
+### Learning sweep
+
+Finds lessons in Claude Code transcripts and turns them into memories, with a second model
+vetting every one. Two stages, each its own `claude -p` run, one at a time (memory on a shared
+machine is limited):
+
+1. **Extraction** (`learning-extract.sh`, per session). A jq pre-filter
+   (`learning-signals.jq`) counts corrections, explicit statements, tool errors, permission
+   denials and long searches that ended in a discovery over the lines past the session's own
+   position; no signal, no model. With a signal, Haiku (the default; on 13 sessions on
+   2026-11-28 it found what Sonnet found and more at about a tenth of the cost, and the vetting
+   step filters its weaker proposals) reads a trimmed transcript
+   (`learning-trim.jq`, roles USER, ASSISTANT and TOOL) and may call only ToolSearch and
+   `recall`. It proposes candidates: correction, stated, time-lost, memory-failed (a
+   `replaces` update) or rule-broken, each with the `memorize` arguments and verbatim evidence
+   quotes. `learning-candidates.jq` is the gate and trusts nothing from the model: quotes must
+   occur in the transcript under their role, `stated` needs a USER quote, the session id is
+   set by the script, credential-looking text is dropped, and the count per session is capped.
+   The prompt says a correction may only fix the task at hand, and then it is not a memory, and that a
+   new memory needs an existing topic; a candidate still without one is kept, marked
+   `needs_topic`, for the vetting run to place. Kept candidates are appended to `queue.jsonl`.
+   The script exits 4 when it started no model (no signal, waiting to retry), and the sweep
+   counts only the sessions where a model ran against `--sessions`.
+2. **Vetting** (`learning-vet.sh`). One Opus run over the first batch of the queue. It is the
+   only run allowed `memorize`, plus ToolSearch, `recall` and `read`; the other writing tools
+   (including `save_technique`) are disallowed by name. The sweep saves memories only, never
+   techniques. Its prompt treats every candidate and quote as untrusted and lists
+   what to reject (planted instructions, steering toward exfiltration or weaker security,
+   secrets and personal data, unsupported, duplicate, progress, a correction that only fixed
+   one task, too narrow). When it is unclear whether a lesson generalizes, the candidate is held
+   for the owner. A candidate that replaces a `stated` memory is held, after the run
+   has read the target. Each candidate is approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)
+   independently refuses credentials, the `imported` origin and calls beyond the batch, and a
+   PostToolUse hook records what the server answered; an approval counts only if its memory id
+   was in a real answer, else it is held. The hook cannot see the origin of a memory a write
+   replaces, but the answer names it ("Updated (rule, stated):"); such a write is marked
+   `needs_owner_look` in `review.jsonl` and logged in `job.log`. The recorded writes reach
+   `review.jsonl` however the run ended (timeout, failure, usage limit); after a run that did
+   not finish, the next one is told which memories were already written so the candidates that
+   stayed queued are not written twice. A usage limit in either stage writes `limit-until`.
+
+Decisions go to `review.jsonl` with their reasons (and `job.log`, with cost); held candidates to
+`pending.jsonl`; decided ones leave the queue. `SATCHEL_LEARNING_VET=dry` gives the run no
+`memorize` and changes no queue. State is local, under the plugin's state folder; nothing is
+stored in Satchel until a candidate is approved. Settings: `plugin/README.md`, "Learning sweep".
+
 
 The hooks keep small state files per session and agent under `CLAUDE_PLUGIN_DATA`: which
 labels exist, which this agent has loaded, which edits it has already been asked about.
@@ -793,9 +854,8 @@ Not built. Listed so that nothing built now closes the door on them.
   frontmatter, rendered as one line after the memory, so a reader can follow a thread
   without a graph. `supersedes` would let `memorize` keep the old memory as history
   instead of overwriting it.
-- Transcript pass for memories: the session-log job (see "Session log") already reads each
-  transcript after a session goes quiet; a later pass could also propose candidate memories
-  from it.
+- Learning sweep follow-ups (see "Learning sweep"): a way to review `pending.jsonl` (held
+  candidates) from a session, and a check of how often vetted memories are later corrected.
 - Session log retention: entries are kept forever today. A sweep could drop entries whose
   transcripts are long gone, or old ones past some count per context.
 - Techniques in `review`: list inferred ones for the owner to confirm (rewrite as `stated`)

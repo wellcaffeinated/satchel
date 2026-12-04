@@ -1,13 +1,16 @@
 #!/bin/sh
 # Logs every Claude Code transcript that changed since its last summary: a fallback for
-# session-log jobs that failed or never ran (a crash, a reboot). Safe to run from cron; runs
+# session-log jobs that failed or never ran (a crash, a reboot). Safe to run by hand or from cron; runs
 # the jobs one after another, in the foreground.
 #   session-log-sweep.sh [--days N] [--limit N] [--dry-run]
 # Looks at main-session transcripts under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects modified in
 # the last N days (default 2) and quiet for SATCHEL_SESSION_LOG_IDLE, at most --limit of them
-# (default 20), newest first. A session the job found too short is skipped until its
-# transcript grows. Also drops state untouched for STATE_MAX_AGE_DAYS and keeps job.log short. Needs the same environment as Claude Code: SATCHEL_URL, and
-# whatever lets `claude` reach the Satchel MCP server.
+# (default 20), newest first. A session the job found too short, or failed on too often, is
+# skipped until its transcript grows; one whose run failed waits until its retry-after time
+# (a usage limit's reset). A usage limit ends the sweep. --dry-run writes nothing.
+# SessionStart starts it detached, at most once an hour (SATCHEL_SESSION_LOG_SWEEP). Also drops
+# state untouched for STATE_MAX_AGE_DAYS and keeps job.log short. Needs the same environment
+# as Claude Code: SATCHEL_URL, and whatever lets `claude` reach the Satchel MCP server.
 
 # shellcheck source-path=SCRIPTDIR
 
@@ -51,9 +54,17 @@ candidates() {
     -mtime "-$days" -mmin "+$quiet_minutes" -exec ls -t {} + 2>/dev/null
 }
 
-# Lines past the last summary, and past where the job last found the session too short.
+# A failed run says when to try again (a usage limit's reset, or a backoff).
+waiting_to_retry() { # state_dir
+  retry_after=$(satchel_number "$(cat "$1/retry-after" 2>/dev/null)" 0)
+  [ "$retry_after" -gt "$(date +%s)" ]
+}
+
+# Lines past the last summary, and past where the job last found the session too short or
+# gave up on it. Reads only: --dry-run must not create state.
 needs_logging() { # transcript
-  state=$(satchel_session_log_dir "$(satchel_session_of_transcript "$1")") || return 1
+  state=$(satchel_session_log_dir_path "$(satchel_session_of_transcript "$1")") || return 1
+  ! waiting_to_retry "$state" || return 1
   position=$(satchel_number "$(cat "$state/position" 2>/dev/null)" 0)
   short=$(satchel_number "$(cat "$state/short" 2>/dev/null)" 0)
   [ "$short" -le "$position" ] || position=$short
@@ -74,7 +85,8 @@ forget_old_state() {
 
 [ "$dry_run" = true ] || forget_old_state
 done_count=0
-candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ]; do
+limited=false
+candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ] && [ "$limited" = false ]; do
   needs_logging "$transcript" || continue
   done_count=$((done_count + 1))
   if [ "$dry_run" = true ]; then
@@ -82,5 +94,6 @@ candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ]; do
   else
     printf 'logging %s\n' "$transcript"
     sh "$dir_of_this_script/session-log-job.sh" "$transcript" 0
+    [ "$?" -ne "$USAGE_LIMIT_STATUS" ] || limited=true
   fi
 done

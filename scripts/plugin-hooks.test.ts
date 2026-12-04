@@ -49,7 +49,17 @@ function createRepo(root: string): string {
 function run(sandbox: Sandbox, script: string, input: Record<string, unknown>): string {
   return execFileSync('sh', [join(SCRIPTS, script)], {
     input: JSON.stringify({ session_id: SESSION, cwd: sandbox.repo, ...input }),
-    env: { ...process.env, SATCHEL_URL: 'http://satchel.test', CLAUDE_PLUGIN_DATA: sandbox.data },
+    env: {
+      ...process.env,
+      SATCHEL_URL: 'http://satchel.test',
+      CLAUDE_PLUGIN_DATA: sandbox.data,
+      // session-start.sh would otherwise start a real sweep over the real transcripts
+      SATCHEL_SESSION_LOG_SWEEP: 'off',
+      SATCHEL_LEARNING_SWEEP: 'off',
+      // and whatever it did start would write into the sandbox, not the real state folders
+      SATCHEL_SESSION_LOG_STATE: join(sandbox.data, 'session-log'),
+      SATCHEL_LEARNING_STATE: join(sandbox.data, 'learning'),
+    },
     encoding: 'utf8',
   })
 }
