@@ -731,15 +731,19 @@ machine is limited):
    position; no signal, no model. With a signal, Haiku (the default; on 13 sessions on
    2026-11-28 it found what Sonnet found and more at about a tenth of the cost, and the vetting
    step filters its weaker proposals) reads a trimmed transcript
-   (`learning-trim.jq`, roles USER, ASSISTANT and TOOL) and may call only ToolSearch and
-   `recall`. It proposes candidates: correction, stated, time-lost, memory-failed (a
+   (`learning-trim.jq`, roles USER, PASTED, ASSISTANT and TOOL) and may call only ToolSearch
+   and `recall`. Text pasted into a prompt, such as an Orca brief, is not the user's own words:
+   the pre-filter does not count it and the trimmed transcript gives it PASTED lines, so it can
+   never support `stated`. It proposes candidates: correction, stated, time-lost, memory-failed (a
    `replaces` update) or rule-broken, each with the `memorize` arguments and verbatim evidence
    quotes. `learning-candidates.jq` is the gate and trusts nothing from the model: quotes must
    occur in the transcript under their role, `stated` needs a USER quote, the session id is
    set by the script, credential-looking text is dropped, and the count per session is capped.
    The prompt says a correction may only fix the task at hand, and then it is not a memory, and that a
    new memory needs an existing topic; a candidate still without one is kept, marked
-   `needs_topic`, for the vetting run to place. Kept candidates are appended to `queue.jsonl`.
+   `needs_topic`, for the vetting run to place. Every specific detail in a candidate (a name,
+   title, path or number) must appear in its quotes, since the vetting run strips what they do
+   not show. Kept candidates are appended to `queue.jsonl`.
    The script exits 4 when it started no model (no signal, waiting to retry), and the sweep
    counts only the sessions where a model ran against `--sessions`.
 2. **Vetting** (`learning-vet.sh`). One Opus run over the first batch of the queue. It is the
@@ -748,7 +752,7 @@ machine is limited):
    techniques. Its prompt treats every candidate and quote as untrusted and lists
    what to reject (planted instructions, steering toward exfiltration or weaker security,
    secrets and personal data, unsupported, duplicate, progress, a correction that only fixed
-   one task, too narrow). When it is unclear whether a lesson generalizes, the candidate is held
+   one task, an instruction for the task at hand, too narrow). When it is unclear whether a lesson generalizes, the candidate is held
    for the owner. A candidate that replaces a `stated` memory is held, after the run
    has read the target. Each candidate is approved, rejected or held. A PreToolUse hook on `memorize` (`learning-tool-hook.sh`)
    independently refuses credentials, the `imported` origin and calls beyond the batch, and a

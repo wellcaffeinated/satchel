@@ -1,8 +1,9 @@
 # A Claude Code transcript (JSONL, read with `jq -R -r`) as lines for the learning run, where
 # the order of events matters: USER prompts, ASSISTANT text, and the tools the assistant called
-# and what they returned (TOOL lines; errors in more detail). Thinking, hook output, subagent
-# and meta entries are dropped. Each line is one line of text, so a quote can be checked
-# against it. Arguments: --argjson clip_error N --argjson clip_result N.
+# and what they returned (TOOL lines; errors in more detail). Text pasted into a prompt (an
+# Orca brief, a document, a log) is not the user's own words: it gets PASTED lines of its own.
+# Thinking, hook output, subagent and meta entries are dropped. Each line is one line of text,
+# so a quote can be checked against it. Arguments: --argjson clip_error N --argjson clip_result N.
 
 def clip($max): if length > $max then .[0:$max] + " [...]" else . end;
 def one_line: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
@@ -12,12 +13,18 @@ def text_of:
   else [.[]? | select(type == "object" and .type == "text") | .text] | join("\n")
   end;
 
+def pasted_pattern: "<pasted_content[^>]*>(?<pasted>(.|\n)*?)</pasted_content[^>]*>";
+
+def own_words: gsub(pasted_pattern; " ") | one_line | select(. != "") | "USER: " + clip(2000);
+
+def pasted_parts:
+  match(pasted_pattern; "g") | .captures[] | select(.name == "pasted") | .string
+  | one_line | select(. != "") | "PASTED: " + clip(2000);
+
 def user_prompt:
   without_reminders
   | select(test("^\\s*<(task-notification|local-command-|command-name)") | not)
-  | one_line
-  | select(. != "")
-  | "USER: " + clip(2000);
+  | own_words, pasted_parts;
 
 def tool_detail:
   .input as $input

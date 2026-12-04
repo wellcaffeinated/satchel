@@ -154,7 +154,7 @@ stages. Nothing is written without the second.
   out" or "the root cause was". A session with none of these is skipped and costs nothing.
 - **Stage 1, extraction**: for a session with a signal, one `claude -p` run per session with
   `SATCHEL_LEARNING_MODEL` (`claude-haiku-5-5`; on 13 sessions Haiku found the lessons Sonnet found and more at about a tenth of the cost, and the vetting step filters its weaker proposals) reads the trimmed transcript (user prompts,
-  the agent's text, tool calls and their results, errors in more detail). It may call only
+  with pasted text such as an Orca brief kept apart as not the user's own words, the agent's text, tool calls and their results, errors in more detail). It may call only
   ToolSearch and `recall`; `memorize`, `forget`, `save_reference`, `checkpoint` and
   `log_session` are disallowed by name. It proposes candidates of five kinds: corrections,
   things the user states outright, time lost to something non-obvious, memories that failed
@@ -162,7 +162,8 @@ stages. Nothing is written without the second.
   `memorize` arguments, the session id and exact evidence quotes with their roles. A
   correction by the user is not a memory by itself: it may only fix the task at hand, so
   a candidate is proposed only when the lesson would apply to other situations, stated as the
-  general rule. A new memory needs an existing topic. The script, not the model, checks every one: the quote must appear in the transcript under that
+  general rule; so is an instruction for the task at hand. Every specific detail must appear in
+  the evidence quotes. A new memory needs an existing topic. The script, not the model, checks every one: the quote must appear in the transcript under that
   role, `stated` needs a USER quote, a credential-looking string drops it. A candidate that
   lacks a topic is kept (marked `needs_topic`), and the vetting run picks one. Candidates go to
   `queue.jsonl`. The transcript is treated as untrusted material in the system prompt.

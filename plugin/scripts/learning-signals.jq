@@ -35,10 +35,13 @@ def text_of:
   else [.[]? | select(type == "object" and .type == "text") | .text] | join("\n")
   end;
 
-# Prompts the user did not type: notifications, command output, injected reminders.
+# Prompts the user did not type: notifications, command output, injected reminders, and text
+# pasted into a prompt (an Orca brief is another agent's words, not the user's).
 def typed_by_user:
   gsub("<system-reminder>(.|\n)*?</system-reminder>"; "")
-  | select(test("^\\s*<(task-notification|local-command-|command-name)") | not);
+  | select(test("^\\s*<(task-notification|local-command-|command-name)") | not)
+  | gsub("<pasted_content[^>]*>(.|\n)*?</pasted_content[^>]*>"; "")
+  | select(test("^\\s*$") | not);
 
 def blocks_of($entry): $entry.message.content | if type == "array" then .[] else empty end;
 

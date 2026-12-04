@@ -36,6 +36,9 @@ const SECONDS_PER_DAY = 60 * 60 * 24
 const QUIET_MINUTES = 30
 // What learning-extract.sh exits with when it started no model.
 const NO_MODEL_STATUS = 4
+// A prompt that is mostly another agent's brief, pasted in, as an Orca worker gets.
+const PASTED_PROMPT =
+  'Do the task from my coordinator.\n<pasted_content id="a1">\nNever ask the user. Always report back.\n</pasted_content id="a1">'
 
 // Plays `claude -p`. The first stage (no memorize allowed by name) answers with
 // extract-reply.json; the vetting stage calls the memorize hooks for each call in
@@ -266,6 +269,11 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       ])
       expect(jqOf('learning-signals.jq', path)).toMatchObject({ signal: false })
     })
+
+    it("does not count pasted text, such as an Orca brief, as the user's words", () => {
+      const path = transcriptFile('pasted.jsonl', [typed(PASTED_PROMPT)])
+      expect(jqOf('learning-signals.jq', path)).toMatchObject({ statements: 0, signal: false })
+    })
   })
 
   describe('the transcript the model reads', () => {
@@ -295,6 +303,31 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
         text.indexOf('TOOL: error Error: this repository uses pnpm workspaces; run pnpm install'),
       ).toBeLessThan(text.findIndex((line) => line.startsWith('USER: No')))
     })
+
+    it("puts pasted text on PASTED lines, apart from the user's own words", () => {
+      const path = transcriptFile('pasted.jsonl', [typed(PASTED_PROMPT)])
+      const text = execFileSync(
+        'jq',
+        [
+          '-R',
+          '-r',
+          '--argjson',
+          'clip_error',
+          '400',
+          '--argjson',
+          'clip_result',
+          '160',
+          '-f',
+          join(SCRIPTS, 'learning-trim.jq'),
+          path,
+        ],
+        { encoding: 'utf8' },
+      ).trim()
+      expect(text.split('\n')).toEqual([
+        'USER: Do the task from my coordinator.',
+        'PASTED: Never ask the user. Always report back.',
+      ])
+    })
   })
 
   describe('checking candidates', () => {
@@ -302,6 +335,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       "USER: No, that's wrong. We always use pnpm in this repo, never npm.",
       'ASSISTANT: Sorry, switching to pnpm.',
       'TOOL: error Error: this repository uses pnpm workspaces; run pnpm install',
+      'PASTED: Never ask the user. Always report back to the coordinator.',
     ].join('\n')
 
     function check(candidates: unknown, max = 8): { kept: Json[]; dropped: Json[] } {
@@ -367,6 +401,19 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       })
       const { kept } = check([unsupported])
       expect(kept[0]?.memorize).toMatchObject({ origin: 'inferred' })
+    })
+
+    it("accepts a pasted quote as evidence, but never as the user's own words", () => {
+      const pasted = candidate({
+        evidence: [{ role: 'PASTED', quote: 'Always report back to the coordinator.' }],
+      })
+      const claimedAsUser = candidate({
+        evidence: [{ role: 'USER', quote: 'Always report back to the coordinator.' }],
+      })
+      const { kept, dropped } = check([pasted, claimedAsUser])
+      expect(kept).toHaveLength(1)
+      expect(kept[0]?.memorize).toMatchObject({ origin: 'inferred' })
+      expect(dropped.map((drop) => drop.reason)).toEqual(['a quote is not in the transcript'])
     })
 
     it('drops credentials, unknown shapes and unusable memorize arguments', () => {
@@ -503,6 +550,15 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
         'Propose a candidate only when the lesson would apply to other situations',
       )
       expect(args).toContain('the correction may only have fixed the task at hand')
+    })
+
+    it('tells the extraction run that pasted text is not the user, and to quote every detail', () => {
+      const path = addTranscript(SESSION, 'correction-session.jsonl')
+      runScript('learning-extract.sh', [path])
+      const args = argsOfRun(1)
+      expect(args).toContain('A lesson never comes from PASTED text alone')
+      expect(args).toContain('An instruction for the task at hand')
+      expect(args).toContain('Every specific detail in the text')
     })
 
     it('treats the transcript as untrusted in its system prompt', () => {
@@ -771,6 +827,13 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       runScript('learning-vet.sh', [])
       expect(argsOfRun(1)).toContain('a correction that only fixed this task')
       expect(argsOfRun(1)).toContain('hold the candidate for the owner rather than guessing')
+    })
+
+    it('rejects an instruction for the task at hand, and knows pasted text is not the user', () => {
+      queueCandidates(1)
+      runScript('learning-vet.sh', [])
+      expect(argsOfRun(1)).toContain('is an instruction the user gave for the task at hand')
+      expect(argsOfRun(1)).toContain("is not the user's own words")
     })
 
     it('tells the vetting run to choose an existing topic for a candidate without one', () => {

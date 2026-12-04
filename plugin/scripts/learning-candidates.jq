@@ -8,7 +8,7 @@
 # anything that looks like a credential is dropped. A new memory needs text; its topic may
 # be missing (see lacks_topic).
 
-def roles: ["USER", "ASSISTANT", "TOOL"];
+def roles: ["USER", "PASTED", "ASSISTANT", "TOOL"];
 def kinds: ["rule", "fact", "event", "preference"];
 def scopes: ["global", "context", "host"];
 def types: ["correction", "stated", "time-lost", "memory-failed", "rule-broken"];
@@ -30,7 +30,7 @@ def evidence_problem:
   if (.evidence | type) != "array" or (.evidence | length) == 0 then "no evidence"
   elif any(.evidence[]; (type != "object") or ((.role // "") | IN(roles[]) | not)
       or ((.quote // "") | type != "string") or ((.quote // "") | length < min_quote_length)) then
-    "evidence needs a role (USER, ASSISTANT or TOOL) and a quote of at least \(min_quote_length) characters"
+    "evidence needs a role (USER, PASTED, ASSISTANT or TOOL) and a quote of at least \(min_quote_length) characters"
   elif any(.evidence[]; quoted_in_transcript | not) then "a quote is not in the transcript"
   else null end;
 
