@@ -148,21 +148,23 @@ function createModernHandler(options: McpHandlerOptions) {
       onerror: (error) => options.log.error('mcp request failed', { error: String(error) }),
     },
   )
-  return toNodeHandler(handler)
+  return { serve: toNodeHandler(handler), close: () => handler.close() }
 }
 
 export function createMcpHandler(options: McpHandlerOptions): {
   post: RequestHandler
   methodNotAllowed: RequestHandler
+  /** Ends open `subscriptions/listen` streams, which no HTTP-level close reaches. */
+  close: () => Promise<void>
 } {
   const serveLegacy = createLegacyHandler(options)
-  const serveModern = createModernHandler(options)
+  const modern = createModernHandler(options)
 
   const post: RequestHandler = async (req, res) => {
     try {
       const legacy = await isLegacyRequest(await toWebRequest(req, req.body), req.body)
       if (legacy) return await serveLegacy(req, res)
-      await serveModern(req, res, req.body)
+      await modern.serve(req, res, req.body)
     } catch (error) {
       options.log.error('mcp request failed', { error: String(error) })
       jsonRpcError(res, { status: 500, code: JSONRPC_INTERNAL_ERROR, message: 'Internal error' })
@@ -174,5 +176,5 @@ export function createMcpHandler(options: McpHandlerOptions): {
     jsonRpcError(res, { status: 405, code: JSONRPC_SERVER_ERROR, message: 'Method not allowed' })
   }
 
-  return { post, methodNotAllowed }
+  return { post, methodNotAllowed, close: modern.close }
 }

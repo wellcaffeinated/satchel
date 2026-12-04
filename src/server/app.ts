@@ -45,7 +45,13 @@ function errorHandler(logger: Log): ErrorRequestHandler {
   }
 }
 
-export function createApp(options: AppOptions): Express {
+export interface App {
+  express: Express
+  /** Ends long-lived MCP streams so the HTTP server can drain. */
+  close: () => Promise<void>
+}
+
+export function createApp(options: AppOptions): App {
   const { store, authenticate, log: logger, version } = options
   const service = createSatchelService({ store, timeZone: options.timeZone, now: options.now })
   const mcp = createMcpHandler({ store, service, log: logger, version })
@@ -64,5 +70,5 @@ export function createApp(options: AppOptions): Express {
 
   app.use((_req, res) => sendText(res, 404, 'not found'))
   app.use(errorHandler(logger))
-  return app
+  return { express: app, close: mcp.close }
 }

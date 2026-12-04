@@ -17,7 +17,7 @@ const silentLog: typeof log = {
 }
 
 async function startServer(): Promise<{ base: string; close: () => Promise<void> }> {
-  const app = createApp({
+  const { express: app } = createApp({
     store: createFakeStore({
       core: 'Prefer pnpm.',
       topics: { svelte: { trigger: 'read before Svelte work' } },

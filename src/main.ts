@@ -6,11 +6,13 @@ import { createAuthMiddleware } from './auth/auth.ts'
 import { authModeNames, CONFIG_VARIABLES, type Config, loadConfig } from './config.ts'
 import { resolveEnvFiles } from './env-files.ts'
 import { log } from './log.ts'
-import { createApp } from './server/app.ts'
+import { type App, createApp } from './server/app.ts'
+import { drainServer } from './server/http-shutdown.ts'
 import { createStore } from './store/index.ts'
 import type { Store } from './types.ts'
 
-const SHUTDOWN_GRACE_MS = 1000 * 10
+const SHUTDOWN_DEADLINE_MS = 1000 * 10
+const IN_FLIGHT_GRACE_MS = 1000 * 3
 const PACKAGE_JSON_URL = new URL('../package.json', import.meta.url)
 
 async function packageVersion(): Promise<string> {
@@ -19,10 +21,10 @@ async function packageVersion(): Promise<string> {
   return typeof parsed.version === 'string' ? parsed.version : '0.0.0'
 }
 
-function listen(options: { app: ReturnType<typeof createApp>; config: Config }): Promise<Server> {
+function listen(options: { app: App; config: Config }): Promise<Server> {
   const { app, config } = options
   return new Promise((resolve, reject) => {
-    const server = app.listen(config.port, config.host, (error?: Error) => {
+    const server = app.express.listen(config.port, config.host, (error?: Error) => {
       if (error) return reject(error)
       resolve(server)
     })
@@ -35,8 +37,8 @@ function boundAddress(server: Server, config: Config): string {
   return `${address.address}:${address.port}`
 }
 
-function installShutdown(options: { server: Server; store: Store }): void {
-  const { server, store } = options
+function installShutdown(options: { server: Server; app: App; store: Store }): void {
+  const { server, app, store } = options
   const state = { stopping: false }
 
   const shutdown = async (signal: string) => {
@@ -46,9 +48,8 @@ function installShutdown(options: { server: Server; store: Store }): void {
     setTimeout(() => {
       log.warn('shutdown timed out; exiting')
       process.exit(1)
-    }, SHUTDOWN_GRACE_MS).unref()
-    server.closeIdleConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    }, SHUTDOWN_DEADLINE_MS).unref()
+    await drainServer({ server, endStreams: app.close, graceMs: IN_FLIGHT_GRACE_MS })
     await store.close()
     log.info('stopped')
     process.exit(0)
@@ -97,7 +98,7 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
   })
   const server = await listen({ app, config })
-  installShutdown({ server, store })
+  installShutdown({ server, app, store })
 
   log.info(
     `satchel listening on ${boundAddress(server, config)}, auth: ${authModeNames(config.auth).join(', ')}, data: ${config.dataDir}, models: ${config.modelsDir}, embed: ${config.embedModel}`,
