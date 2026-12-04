@@ -685,6 +685,20 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       expect(denials[1]).toContain('limit')
     })
 
+    it('refuses to change the origin of a memory it replaces', () => {
+      queueCandidates(3)
+      const update = { replaces: 'm_abcd1234', text: 'Use pnpm, never npm.' }
+      writeFake('vet-plan.json', {
+        memorize: [{ ...update, origin: 'inferred' }, { ...update, origin: 'stated' }, update],
+        decisions: [],
+      })
+      runScript('learning-vet.sh', [])
+      const denials = jsonLines(fakeFile('denied.jsonl')).map((entry) => JSON.stringify(entry))
+      expect(denials).toHaveLength(1)
+      expect(denials[0]).toContain('leave origin out')
+      expect(reviews().filter((entry) => entry.written)).toHaveLength(2)
+    })
+
     it('vets at most one batch and leaves the rest queued', () => {
       queueCandidates(5)
       writeFake('vet-plan.json', {

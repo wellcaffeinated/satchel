@@ -65,7 +65,7 @@ Reject a candidate that:
 - is a correction that only fixed this task: a memory must be a lesson that applies to other situations, stated as the general rule.
 Origin may be `stated` only when the evidence quote is the USER'\''s own words; otherwise it must be `inferred`: fix it when you write a new memory.
 
-A candidate with `replaces` rewrites a memory that already exists: `read` that memory first. If its origin is `stated` (the owner told us, in their own words), do not write the candidate: hold it, so the owner decides. When you do replace a memory, leave `origin` out of the call so it keeps its own.
+A candidate with `replaces` rewrites a memory that already exists: `read` that memory first. If its origin is `stated` (the owner told us, in their own words), do not write the candidate: hold it, so the owner decides. When you do replace a memory, leave `origin` out of the call so it keeps its own (a call that sets any origin but `stated` is refused).
 
 For each candidate, first load `recall` (and `read` if useful) with ToolSearch and check for an existing memory on the same point: pass the candidate'\''s context and host. A duplicate is rejected, or better, becomes an update: write it with `replaces`. Reading before writing is required.
 A new memory needs a topic that already exists. A candidate marked `needs_topic` has none: pick the existing topic that fits (every memory `recall` returns names its topic) and write it under that, or hold it. Never invent a topic.
