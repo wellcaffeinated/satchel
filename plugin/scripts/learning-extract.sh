@@ -6,7 +6,9 @@
 #   learning-extract.sh <transcript>
 # A cheap pre-filter (learning-signals.jq) runs first; the model only runs on sessions with
 # a sign of a lesson. Per session it records how many transcript lines have been looked at.
-# Exits 0 (done, or nothing to do), 1 (the run failed) or 3 (usage limit: stop the sweep).
+# Exits 0 (a model run finished), 1 (the run failed), 3 (usage limit: stop the sweep) or 4
+# (no model run was started: nothing new, no signal, or waiting to retry). The sweep counts
+# only the sessions where a model ran against its --sessions limit.
 
 # shellcheck source-path=SCRIPTDIR
 
@@ -20,12 +22,12 @@ dir_of_this_script=$(cd "$(dirname "$0")" && pwd)
 
 transcript=$1
 
-satchel_learning_enabled || exit 0
-[ -f "$transcript" ] || exit 0
-satchel_is_subagent_transcript "$transcript" && exit 0
+satchel_learning_enabled || exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
+[ -f "$transcript" ] || exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
+satchel_is_subagent_transcript "$transcript" && exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
 session=$(satchel_session_of_transcript "$transcript")
-state=$(satchel_learning_session_path "$session") || exit 0
-mkdir -p "$state" "$(satchel_learning_root)" 2>/dev/null || exit 0
+state=$(satchel_learning_session_path "$session") || exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
+mkdir -p "$state" "$(satchel_learning_root)" 2>/dev/null || exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
 
 say() {
   satchel_learning_log_line "session $session: $1"
@@ -169,16 +171,16 @@ extract() {
   if [ "$(printf '%s' "$signals" | jq -r '.signal')" != true ]; then
     say "no signal in lines $position-$lines; skipped"
     printf '%s\n' "$lines" >"$state/position"
-    return 0
+    return "$SATCHEL_LEARNING_NO_MODEL_STATUS"
   fi
   if waiting_to_retry; then
     say "waiting to retry"
-    return 0
+    return "$SATCHEL_LEARNING_NO_MODEL_STATUS"
   fi
   trimmed=$(trimmed_new_part)
   if [ -z "$trimmed" ]; then
     printf '%s\n' "$lines" >"$state/position"
-    return 0
+    return "$SATCHEL_LEARNING_NO_MODEL_STATUS"
   fi
   facts=$(jq -R -n -f "$dir_of_this_script/session-log-meta.jq" "$transcript" 2>/dev/null) || return 1
   cwd=$(printf '%s' "$facts" | jq -r '.cwd // empty')
@@ -204,11 +206,11 @@ extract() {
   record_success
 }
 
-[ "$lines" -gt "$position" ] || exit 0
+[ "$lines" -gt "$position" ] || exit "$SATCHEL_LEARNING_NO_MODEL_STATUS"
 extract
 outcome=$?
 case "$outcome" in
-  0) ;;
+  0 | "$SATCHEL_LEARNING_NO_MODEL_STATUS") ;;
   "$USAGE_LIMIT_STATUS") record_usage_limit ;;
   *) record_failure ;;
 esac

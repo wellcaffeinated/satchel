@@ -14,6 +14,9 @@ SATCHEL_LEARNING_DEFAULT_BATCH=20
 SATCHEL_LEARNING_DEFAULT_MAX_CANDIDATES=8
 SATCHEL_LEARNING_DEFAULT_MAX_FAILURES=3
 SATCHEL_LEARNING_DEFAULT_SESSIONS=10
+# What learning-extract.sh exits with when it started no model run (nothing new, no signal,
+# waiting to retry): the sweep does not count such a session against its --sessions limit.
+SATCHEL_LEARNING_NO_MODEL_STATUS=4
 SATCHEL_LEARNING_DEFAULT_DAYS=2
 # A failed extraction is retried after this long, doubling with each failure in a row.
 SATCHEL_LEARNING_RETRY_BASE_SECONDS=$((60 * 60))

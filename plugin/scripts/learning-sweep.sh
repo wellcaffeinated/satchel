@@ -8,7 +8,8 @@
 # Looks at main-session transcripts under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects modified
 # in the last N days (default 2) and quiet for SATCHEL_SESSION_LOG_IDLE, newest first, that
 # have lines past this sweep's own position (apart from the session log's); at most
-# --sessions model runs (default 10). --list shows what would run (with the pre-filter's
+# --sessions sessions where a model ran (default 10): a session the pre-filter skips, or one
+# waiting to retry, does not count. --list shows what would run (with the pre-filter's
 # counts) and writes nothing. --vet overrides SATCHEL_LEARNING_VET: dry logs the decisions and
 # writes nothing, off only queues. One sweep runs at a time. SessionStart starts it detached,
 # at most once a day (SATCHEL_LEARNING_SWEEP).
@@ -122,8 +123,9 @@ extract_sessions() {
     has_new_lines "$transcript" || continue
     printf 'looking at %s\n' "$transcript"
     sh "$dir_of_this_script/learning-extract.sh" "$transcript"
-    [ "$?" -ne "$USAGE_LIMIT_STATUS" ] || limited=true
-    done_count=$((done_count + 1))
+    outcome=$?
+    [ "$outcome" -ne "$USAGE_LIMIT_STATUS" ] || limited=true
+    [ "$outcome" -eq "$SATCHEL_LEARNING_NO_MODEL_STATUS" ] || done_count=$((done_count + 1))
   done
 }
 

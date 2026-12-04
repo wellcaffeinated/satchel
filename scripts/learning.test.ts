@@ -34,6 +34,8 @@ const POLL_MS = 50
 const WAIT_MS = 1000 * 10
 const SECONDS_PER_DAY = 60 * 60 * 24
 const QUIET_MINUTES = 30
+// What learning-extract.sh exits with when it started no model.
+const NO_MODEL_STATUS = 4
 
 // Plays `claude -p`. The first stage (no memorize allowed by name) answers with
 // extract-reply.json; the vetting stage calls the memorize hooks for each call in
@@ -408,7 +410,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
     it('does not start a model for a session with no signal, and moves past it', () => {
       const path = addTranscript(SESSION, 'checkout-session.jsonl')
       const { status } = runScript('learning-extract.sh', [path])
-      expect(status).toBe(0)
+      expect(status).toBe(NO_MODEL_STATUS)
       expect(claudeRuns()).toBe(0)
       expect(read(join(sandbox.state, 'sessions', SESSION, 'position')).trim()).toBe(
         `${read(path).split('\n').length - 1}`,
@@ -426,8 +428,14 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       expect(prompt).toContain('<transcript>')
       expect(prompt).toContain(`Session id: ${SESSION}`)
       // a second pass finds nothing new and does not run the model again
-      runScript('learning-extract.sh', [path])
+      expect(runScript('learning-extract.sh', [path]).status).toBe(NO_MODEL_STATUS)
       expect(claudeRuns()).toBe(1)
+    })
+
+    it('exits with the no-model status while a failed session waits to retry', () => {
+      const path = addTranscript(SESSION, 'correction-session.jsonl')
+      expect(runScript('learning-extract.sh', [path], { FAKE_CLAUDE_FAIL: '1' }).status).toBe(1)
+      expect(runScript('learning-extract.sh', [path]).status).toBe(NO_MODEL_STATUS)
     })
 
     it('cannot write memories: no memorize, forget, checkpoint, save_reference or log_session', () => {
@@ -755,6 +763,24 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       const limit = JSON.stringify({ is_error: true, api_error_status: 429, result: 'limit' })
       runScript('learning-sweep.sh', [], { ...quietly, FAKE_CLAUDE_LIMIT: limit })
       expect(claudeRuns()).toBe(1)
+    })
+
+    it('counts only the sessions where a model ran against --sessions', () => {
+      // newest first: two with no signal, one waiting to retry, then two that would run
+      addTranscript('aaaa-plain', 'checkout-session.jsonl', 31)
+      addTranscript('bbbb-plain', 'checkout-session.jsonl', 32)
+      addTranscript('cccc-waiting', 'correction-session.jsonl', 33)
+      addTranscript('dddd-corrected', 'correction-session.jsonl', 34)
+      addTranscript('eeee-corrected', 'correction-session.jsonl', 35)
+      const waiting = join(sandbox.state, 'sessions', 'cccc-waiting')
+      mkdirSync(waiting, { recursive: true })
+      writeFileSync(join(waiting, 'retry-after'), `${Math.floor(Date.now() / 1000) + 3600}\n`)
+      runScript('learning-sweep.sh', ['--vet', 'off', '--sessions', '1'], quietly)
+      expect(claudeRuns()).toBe(1)
+      expect(read(join(sandbox.state, 'sessions', 'dddd-corrected', 'position')).trim()).not.toBe(
+        '',
+      )
+      expect(existsSync(join(sandbox.state, 'sessions', 'eeee-corrected', 'position'))).toBe(false)
     })
 
     it('runs one at a time', () => {
