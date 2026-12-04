@@ -316,8 +316,8 @@ Rules text (final wording belongs in `src/server/`, keep it short):
 - Repository conventions and context memories override global preferences.
 - Call `memorize` when the user asks you to remember something, states a
   preference, or you learn a non-obvious fact that would have saved time. A correction
-  often only fixes the task at hand: save it only if the lesson applies to other
-  situations, and then as the general rule, not the one instance. One fact per call. Do not save what the repo or its docs already record.
+  may only fix the task at hand. It is a judgement call: save it only if the lesson would
+  apply to other situations, as the general rule; if in doubt, ask the user. One fact per call. Do not save what the repo or its docs already record.
 - Save memories as global unless they are true only of one repository or undertaking
   (scope `context`) or one machine (scope `host`). Preferences and general facts stay global even when learned
   while working on a particular machine.

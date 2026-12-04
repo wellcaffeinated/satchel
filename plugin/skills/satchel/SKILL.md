@@ -47,9 +47,8 @@ Call `memorize` when:
 - the user states a preference,
 - you learn a non-obvious fact that would have saved you time.
 
-A correction alone is not a reason. It often only fixes the task at hand. Save one only
-when the lesson would apply to other situations, and then save the general rule, not the
-one instance.
+A correction may only fix the task at hand. It is a judgement call: save it only if the
+lesson would apply to other situations, as the general rule. If in doubt, ask the user.
 
 Rules:
 
