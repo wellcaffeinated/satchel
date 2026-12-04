@@ -458,7 +458,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       const path = addTranscript(SESSION, 'correction-session.jsonl')
       runScript('learning-extract.sh', [path])
       const args = argsOfRun(1)
-      expect(args).toContain('--model claude-sonnet-5-5')
+      expect(args).toContain('--model claude-haiku-5-5')
       expect(args).toContain('--permission-mode dontAsk')
       expect(args).toContain('--tools ToolSearch')
       const [, allowed] = /--allowedTools (.*?) --disallowedTools/.exec(args) ?? []
@@ -483,8 +483,8 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
 
     it('takes the model from SATCHEL_LEARNING_MODEL', () => {
       const path = addTranscript(SESSION, 'correction-session.jsonl')
-      runScript('learning-extract.sh', [path], { SATCHEL_LEARNING_MODEL: 'claude-haiku-5-5' })
-      expect(argsOfRun(1)).toContain('--model claude-haiku-5-5')
+      runScript('learning-extract.sh', [path], { SATCHEL_LEARNING_MODEL: 'claude-sonnet-5-5' })
+      expect(argsOfRun(1)).toContain('--model claude-sonnet-5-5')
     })
 
     it('tells the extraction run a new memory needs an existing topic', () => {
@@ -824,7 +824,7 @@ describe.skipIf(!HAS_JQ)('learning sweep scripts', () => {
       writeFake('vet-plan.json', { memorize: [], decisions: [] })
       expect(runScript('learning-sweep.sh', ['--vet', 'dry'], quietly).status).toBe(0)
       expect(claudeRuns()).toBe(2)
-      expect(argsOfRun(1)).toContain('claude-sonnet-5-5')
+      expect(argsOfRun(1)).toContain('claude-haiku-5-5')
       expect(argsOfRun(2)).toContain('claude-opus-5-5')
       expect(allowedTools(2)).not.toContain('mcp__satchel__memorize')
     })
