@@ -868,3 +868,5 @@ Not built. Listed so that nothing built now closes the door on them.
   Deliberately not done yet: the same steps in two places would drift.
 - Import of existing Claude Code memory files and the nuggets repo, and of a notebook
   style guide into labelled memories and references, with `origin: imported`.
+- Owner-defined types, views in the brief, filter queries and links in both directions:
+  an open idea in `docs/plans/open-types.md`.
