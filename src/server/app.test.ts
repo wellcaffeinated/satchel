@@ -13,8 +13,10 @@ import type { log } from '../log.ts'
 import type { Memory, Topic } from '../types.ts'
 import { createApp } from './app.ts'
 import { createFakeStore, type FakeStore, type FakeStoreSeed } from './fake-store.ts'
+import { drainServer } from './http-shutdown.ts'
 
 const TOKEN = 'test-token'
+const DRAIN_TEST_GRACE_MS = 1000 * 30
 const AUTH_HEADERS = { Authorization: `Bearer ${TOKEN}` }
 
 const silentLog: typeof log = {
@@ -69,11 +71,13 @@ interface Harness {
   base: string
   store: FakeStore
   close: () => Promise<void>
+  /** The production shutdown path, with a grace longer than any test waits. */
+  drain: () => Promise<void>
 }
 
 async function start(seed: FakeStoreSeed = SEED): Promise<Harness> {
   const store = createFakeStore(seed)
-  const app = createApp({
+  const { express: app, close: endStreams } = createApp({
     store,
     authenticate: createAuthMiddleware({ auth: { token: TOKEN, none: false } }),
     log: silentLog,
@@ -87,6 +91,7 @@ async function start(seed: FakeStoreSeed = SEED): Promise<Harness> {
   return {
     base: `http://127.0.0.1:${address.port}`,
     store,
+    drain: () => drainServer({ server, endStreams, graceMs: DRAIN_TEST_GRACE_MS }),
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections()
@@ -933,4 +938,15 @@ describe('HTTP and auth', () => {
     const deleted = await fetch(`${base()}/mcp`, { method: 'DELETE', headers: AUTH_HEADERS })
     expect(deleted.status).toBe(405)
   })
+})
+
+describe('shutdown', () => {
+  it('ends an open subscriptions/listen stream instead of waiting on it', async () => {
+    const harness = await start()
+    const client = await connect(harness.base)
+    const subscription = await client.listen({ toolsListChanged: true })
+    await harness.drain()
+    expect(await subscription.closed).toBe('graceful')
+    await client.close()
+  }, 10_000)
 })
