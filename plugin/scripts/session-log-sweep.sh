@@ -7,7 +7,8 @@
 # the last N days (default 2) and quiet for SATCHEL_SESSION_LOG_IDLE, at most --limit of them
 # (default 20), newest first. A session the job found too short, or failed on too often, is
 # skipped until its transcript grows; one whose run failed waits until its retry-after time
-# (a usage limit's reset). A usage limit ends the sweep. --dry-run writes nothing.
+# (a usage limit's reset). A usage limit, or a run that could not reach Satchel, ends the
+# sweep. Headless sessions (claude -p, the Agent SDK) are never logged. --dry-run writes nothing.
 # SessionStart starts it detached, at most once an hour (SATCHEL_SESSION_LOG_SWEEP). Also drops
 # state untouched for STATE_MAX_AGE_DAYS and keeps job.log short. Needs the same environment
 # as Claude Code: SATCHEL_URL, and whatever lets `claude` reach the Satchel MCP server.
@@ -63,6 +64,7 @@ waiting_to_retry() { # state_dir
 # Lines past the last summary, and past where the job last found the session too short or
 # gave up on it. Reads only: --dry-run must not create state.
 needs_logging() { # transcript
+  ! satchel_is_headless_transcript "$1" || return 1
   state=$(satchel_session_log_dir_path "$(satchel_session_of_transcript "$1")") || return 1
   ! waiting_to_retry "$state" || return 1
   position=$(satchel_number "$(cat "$state/position" 2>/dev/null)" 0)
@@ -85,8 +87,8 @@ forget_old_state() {
 
 [ "$dry_run" = true ] || forget_old_state
 done_count=0
-limited=false
-candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ] && [ "$limited" = false ]; do
+blocked=false
+candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ] && [ "$blocked" = false ]; do
   needs_logging "$transcript" || continue
   done_count=$((done_count + 1))
   if [ "$dry_run" = true ]; then
@@ -94,6 +96,8 @@ candidates | while IFS= read -r transcript && [ "$done_count" -lt "$limit" ] && 
   else
     printf 'logging %s\n' "$transcript"
     sh "$dir_of_this_script/session-log-job.sh" "$transcript" 0
-    [ "$?" -ne "$USAGE_LIMIT_STATUS" ] || limited=true
+    case "$?" in
+      "$USAGE_LIMIT_STATUS" | "$UNREACHABLE_STATUS") blocked=true ;;
+    esac
   fi
 done

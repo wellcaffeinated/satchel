@@ -702,14 +702,18 @@ Code's MCP connection, so the hooks never call the server. Instead:
   with `SATCHEL_SESSION_LOG_JOB=1`, under which every Satchel hook does nothing. Its own
   `--settings` hooks fill the session's facts (id, host, context, thread, paths, times) into
   the call and record the result. The `claude -p` run is how a hook-started job reaches the
-  server through Claude Code's OAuth connection without holding a credential. Details,
-  settings and the sweep: `plugin/README.md`, "Session log".
+  server through Claude Code's OAuth connection without holding a credential. Headless
+  sessions (entrypoint `sdk-cli`, `sdk-ts`, `sdk-py`: other tools' one-shot `claude -p` and
+  Agent SDK calls, such as naming a chat) are never logged. Details, settings and the sweep:
+  `plugin/README.md`, "Session log".
 - `SessionStart` also starts the sweep (`session-log-sweep.sh`), detached, at most once per
   `SATCHEL_SESSION_LOG_SWEEP` seconds (an hour) per machine. The throttle is a local
   timestamp file in the session-log state folder, taken atomically; it is not stored in
   Satchel. The sweep logs transcripts the job missed (older plugin versions, crashes) and
   retries failed runs. A usage limit (429) records `retry-after` in the session's state, the
-  reset time when the message gives one, else an hour, and ends the sweep; the job the hooks
+  reset time when the message gives one, else an hour, and ends the sweep. So does a run
+  whose init event shows the Satchel server not connected (signed out, or down), with
+  `retry-after` an hour away; neither counts as the session's failure. The job the hooks
   start skips a session while its `retry-after` is in the future; other failures back
   off by doubling from an hour and, after `SATCHEL_SESSION_LOG_MAX_FAILURES`, wait for the
   transcript to grow. `--dry-run` writes nothing. The sweep never starts inside the summary

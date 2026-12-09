@@ -4,10 +4,10 @@
 # one tool). Started detached by the Stop and SessionEnd hooks, and run directly by the sweep.
 #   session-log-job.sh <transcript> [delay_seconds]
 # With a delay it waits, then quits if the transcript changed meanwhile (a newer turn
-# started its own job). It also skips while the session's retry-after (set by a failure or a
-# usage limit) is in the future. Per session it records how many transcript lines are
-# summarised and the summary written, so the next run sends only the new lines plus that
-# summary.
+# started its own job). It skips headless sessions (claude -p, the Agent SDK), and waits while
+# the session's retry-after (set by a failure, a usage limit or an unreachable Satchel) is in
+# the future. Per session it records how many transcript lines are summarised and the summary
+# written, so the next run sends only the new lines plus that summary.
 # See docs/design.md "Session log" and plugin/README.md for the settings.
 
 # shellcheck source-path=SCRIPTDIR
@@ -25,6 +25,10 @@ satchel_session_log_enabled || exit 0
 [ -f "$transcript" ] || exit 0
 satchel_is_subagent_transcript "$transcript" && exit 0
 session=$(satchel_session_of_transcript "$transcript")
+if satchel_is_headless_transcript "$transcript"; then
+  satchel_log_line "session $session: a headless session (claude -p or the Agent SDK), skipped"
+  exit 0
+fi
 state=$(satchel_session_log_dir "$session") || exit 0
 
 say() {
@@ -212,6 +216,14 @@ record_usage_limit() {
   say "usage limit hit; the sweep retries after $(date -u -d "@$retry_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$retry_at")"
 }
 
+# Not the session's fault either: Satchel needs signing in again (/mcp in Claude Code) or is
+# down. Retried after a fixed wait, never given up on.
+record_unreachable() {
+  retry_at=$(($(date +%s) + SATCHEL_SESSION_LOG_UNREACHABLE_RETRY_SECONDS))
+  printf '%s\n' "$retry_at" >"$state/retry-after"
+  say "Satchel was not reachable (status: $(cat "$state/satchel-status" 2>/dev/null)); if it needs signing in, run /mcp in Claude Code. The sweep retries after $(date -u -d "@$retry_at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$retry_at")"
+}
+
 record_failure() { # transcript_lines
   failures=$(($(satchel_number "$(cat "$state/failures" 2>/dev/null)" 0) + 1))
   if [ "$failures" -ge "$(satchel_session_log_max_failures)" ]; then
@@ -229,6 +241,22 @@ record_failure() { # transcript_lines
 record_success() { # transcript_lines
   printf '%s\n' "$1" >"$state/position"
   rm -f "$state/failures" "$state/retry-after"
+}
+
+# The stream's closing result (cost, errors such as a usage limit) goes to last-run.json, and
+# the server's status at the start to satchel-status; the rest of the stream is not kept.
+keep_run_result() {
+  stream="$state/last-run.stream.jsonl"
+  jq -c 'select(.type == "result")' "$stream" 2>/dev/null | tail -n 1 >"$state/last-run.json"
+  satchel_server_status "$stream" >"$state/satchel-status"
+  rm -f "$stream"
+}
+
+# The run started without a working connection to Satchel, so it could not have logged
+# anything, whatever the session held. A run that never reached its init event says nothing.
+satchel_was_unreachable() {
+  server_status=$(cat "$state/satchel-status" 2>/dev/null)
+  [ -n "$server_status" ] && [ "$server_status" != connected ]
 }
 
 summarise() { # new_text facts_json context
@@ -251,11 +279,13 @@ summarise() { # new_text facts_json context
       --disallowedTools "$(disallowed_tools)" \
       --permission-mode dontAsk --disable-slash-commands \
       --system-prompt "$SYSTEM_PROMPT" --settings "$(run_settings)" \
-      --output-format json <"$state/prompt.txt" >"$state/last-run.json" 2>"$state/last-run.err"
+      --output-format stream-json --verbose \
+      <"$state/prompt.txt" >"$state/last-run.stream.jsonl" 2>"$state/last-run.err"
   )
   status=$?
   # The prompt holds a copy of the transcript; it has done its job.
   rm -f "$state/prompt.txt"
+  keep_run_result
   if [ "$status" -eq "$TIMED_OUT_STATUS" ]; then
     say "summary run timed out after $(satchel_session_log_timeout) s"
     return 1
@@ -263,6 +293,7 @@ summarise() { # new_text facts_json context
   if ! grep -q 'Session log s_' "$record" 2>/dev/null; then
     say "summary run failed (exit $status); see $state/last-run.json and last-run.err"
     satchel_hit_usage_limit "$state/last-run.json" && return "$USAGE_LIMIT_STATUS"
+    satchel_was_unreachable && return "$UNREACHABLE_STATUS"
     return 1
   fi
   jq -c '.input | {summary, topics, related}' "$record" >"$state/summary.json"
@@ -305,11 +336,11 @@ run_once() {
     record_success "$lines"
     return 0
   fi
-  if [ "$outcome" -eq "$USAGE_LIMIT_STATUS" ]; then
-    record_usage_limit
-  else
-    record_failure "$lines"
-  fi
+  case "$outcome" in
+    "$USAGE_LIMIT_STATUS") record_usage_limit ;;
+    "$UNREACHABLE_STATUS") record_unreachable ;;
+    *) record_failure "$lines" ;;
+  esac
   return "$outcome"
 }
 
