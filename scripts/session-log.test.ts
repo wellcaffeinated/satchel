@@ -36,8 +36,10 @@ const SESSION = '0f1e2d3c-0000-4000-8000-000000000001'
 const POLL_MS = 50
 const WAIT_MS = 1000 * 10
 
-// Plays `claude -p`: saves its stdin and arguments, then calls the job's PreToolUse hook with
-// what a model would pass to log_session and the PostToolUse hook with the server's reply.
+// Plays `claude -p` with stream-json output: saves its stdin and arguments, reports Satchel's
+// connection (FAKE_CLAUDE_SATCHEL, else connected) in its init event, then calls the job's
+// PreToolUse hook with what a model would pass to log_session and the PostToolUse hook with
+// the server's reply. Without a connection it answers as a model that found no such tool.
 const FAKE_CLAUDE = `#!/bin/sh
 dir=$FAKE_CLAUDE_DIR
 settings=""
@@ -52,7 +54,13 @@ cat > "$dir/prompt-$n.txt"
 printf '%s\\n' "$args" > "$dir/args-$n.txt"
 printf '%s\\n' "\${SATCHEL_SESSION_LOG_JOB:-unset}" > "$dir/job-env-$n.txt"
 [ -n "\${FAKE_CLAUDE_SLEEP:-}" ] && sleep "$FAKE_CLAUDE_SLEEP"
+satchel=\${FAKE_CLAUDE_SATCHEL:-connected}
+printf '{"type":"system","subtype":"init","mcp_servers":[{"name":"satchel","status":"%s"}]}\\n' "$satchel"
 [ -n "\${FAKE_CLAUDE_FAIL:-}" ] && exit 1
+if [ "$satchel" != connected ]; then
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"The log_session tool is not available."}'
+  exit 0
+fi
 if [ -n "\${FAKE_CLAUDE_LIMIT:-}" ]; then
   printf '%s\\n' "$FAKE_CLAUDE_LIMIT"
   exit 1
@@ -63,7 +71,7 @@ call='{"tool_name":"mcp__satchel__log_session","tool_input":{"session_id":"made-
 filled=$(printf '%s' "$call" | sh -c "$pre" | jq -c '.hookSpecificOutput.updatedInput')
 printf '%s\\n' "$filled" >> "$dir/calls.jsonl"
 printf '{"tool_input":%s,"tool_response":[{"type":"text","text":"Session log s_fakefake saved for session x."}]}' "$filled" | sh -c "$post"
-echo '{"total_cost_usd":0.001,"duration_ms":5}'
+echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.001,"duration_ms":5}'
 `
 
 interface Sandbox {
@@ -87,6 +95,17 @@ function createRepo(root: string): string {
 function writeTranscript(sandbox: Sandbox, path: string, source = FIXTURE): string {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(path, readFileSync(source, 'utf8').replaceAll('/work/shop', sandbox.repo))
+  return path
+}
+
+/** The fixture as a session that `claude -p` or the Agent SDK started. */
+function writeHeadlessTranscript(sandbox: Sandbox, path: string): string {
+  writeTranscript(sandbox, path)
+  const started = readFileSync(path, 'utf8').replaceAll(
+    '"isSidechain": false',
+    '"entrypoint": "sdk-cli", "isSidechain": false',
+  )
+  writeFileSync(path, started)
   return path
 }
 
@@ -278,6 +297,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(args).toContain('-p --model claude-haiku-5-5 --no-session-persistence')
       expect(args).toContain('--tools ToolSearch')
       expect(args).toContain('--permission-mode dontAsk')
+      expect(args).toContain('--output-format stream-json --verbose')
       expect(args).toContain('mcp__satchel__log_session mcp__plugin_satchel_satchel__log_session')
       expect(read(fakeFile('job-env-1.txt')).trim()).toBe('1')
       for (const tool of ['memorize', 'forget', 'save_reference', 'save_technique', 'checkpoint']) {
@@ -330,6 +350,14 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       })
       expect(read(fakeFile('count'))).toBe('')
       expect(existsSync(sessionState('position'))).toBe(false)
+    })
+
+    it('skips headless sessions (claude -p, the Agent SDK) without keeping state for them', () => {
+      writeHeadlessTranscript(sandbox, transcriptPath())
+      runScript('session-log-job.sh', [transcriptPath(), '0'])
+      expect(read(fakeFile('count'))).toBe('')
+      expect(existsSync(join(sandbox.state, SESSION))).toBe(false)
+      expect(read(join(sandbox.state, 'job.log'))).toMatch(/a headless session/)
     })
 
     it('skips subagent transcripts, by path and by content', () => {
@@ -660,6 +688,15 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       expect(calls().map((call) => call.session_id)).toEqual(['aaaa-long'])
     })
 
+    it('never lists a headless session, so a backfill cannot log one', () => {
+      const headless = writeHeadlessTranscript(sandbox, join(projectDir(), 'aaaa-naming.jsonl'))
+      const pending = writeTranscript(sandbox, join(projectDir(), 'bbbb-pending.jsonl'))
+      for (const path of [headless, pending]) ageMinutes(path, 30)
+      expect(runScript('session-log-sweep.sh', ['--dry-run'])).toBe(`would log ${pending}\n`)
+      runScript('session-log-sweep.sh', [])
+      expect(calls().map((call) => call.session_id)).toEqual(['bbbb-pending'])
+    })
+
     it('drops state not touched for a month', () => {
       const old = join(sandbox.state, 'old-session')
       mkdirSync(old, { recursive: true })
@@ -683,6 +720,7 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
       const pendingState = (name: string) => join(sandbox.state, 'bbbb-pending', name)
       const usageLimit = (message: string) =>
         JSON.stringify({
+          type: 'result',
           is_error: true,
           api_error_status: 429,
           api_error: 'usage_limit_reached',
@@ -716,6 +754,45 @@ describe.skipIf(!HAS_JQ)('session log scripts', () => {
         const secondsAway = retryAfter() - nowSeconds()
         expect(secondsAway).toBeGreaterThan(60 * 60 - 60)
         expect(secondsAway).toBeLessThanOrEqual(60 * 60)
+      })
+
+      it('waits an hour when Satchel was not reachable, and stops the sweep at it', () => {
+        const other = writeTranscript(sandbox, join(projectDir(), 'cccc-other.jsonl'))
+        ageMinutes(other, 40)
+        runScript('session-log-sweep.sh', [], { ...quiet, FAKE_CLAUDE_SATCHEL: 'needs-auth' })
+        expect(read(fakeFile('count')).trim()).toBe('1')
+        expect(existsSync(pendingState('position'))).toBe(false)
+        expect(existsSync(pendingState('failures'))).toBe(false)
+        const secondsAway = retryAfter() - nowSeconds()
+        expect(secondsAway).toBeGreaterThan(60 * 60 - 60)
+        expect(secondsAway).toBeLessThanOrEqual(60 * 60)
+        expect(read(join(sandbox.state, 'job.log'))).toMatch(
+          /Satchel was not reachable \(status: needs-auth\); if it needs signing in, run \/mcp/,
+        )
+        expect(runScript('session-log-sweep.sh', ['--dry-run'], quiet)).toBe(`would log ${other}\n`)
+      })
+
+      it('never gives up on a session because Satchel was down, however often', () => {
+        const unreachable = {
+          ...quiet,
+          FAKE_CLAUDE_SATCHEL: 'failed',
+          SATCHEL_SESSION_LOG_MAX_FAILURES: '2',
+        }
+        for (const _attempt of [1, 2, 3]) {
+          runScript('session-log-sweep.sh', [], unreachable)
+          writeFileSync(pendingState('retry-after'), `${nowSeconds() - 1}\n`)
+        }
+        expect(read(fakeFile('count')).trim()).toBe('3')
+        expect(existsSync(pendingState('short'))).toBe(false)
+        expect(existsSync(pendingState('failures'))).toBe(false)
+        runScript('session-log-sweep.sh', [], quiet)
+        expect(calls().map((call) => call.session_id)).toEqual(['bbbb-pending'])
+      })
+
+      it('counts a run as failed when Satchel was connected but nothing was logged', () => {
+        runScript('session-log-sweep.sh', [], { ...quiet, FAKE_CLAUDE_FAIL: '1' })
+        expect(read(pendingState('failures')).trim()).toBe('1')
+        expect(read(pendingState('satchel-status')).trim()).toBe('connected')
       })
 
       it('retries once the retry time has passed, and clears it on success', () => {

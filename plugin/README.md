@@ -91,12 +91,16 @@ session id, machine, context, branch, transcript path and times.
   instruction planted in a transcript reach those tools. Keep allow rules narrow.
 - Subagent transcripts are skipped, and so is a session whose trimmed transcript is shorter
   than `SATCHEL_SESSION_LOG_MIN_BYTES` (1,500) until it grows.
+- Headless sessions are never logged: those Claude Code records as started by `claude -p` or
+  the Agent SDK (entrypoint `sdk-cli`, `sdk-ts`, `sdk-py`). They are other tools' one-shot
+  calls, such as Orca naming a chat or a pipeline summarising a meeting, and would bury the
+  sessions you worked in. The sweep passes over them too, so a backfill cannot log them.
 - It uses Claude Code's own login and MCP connection: no network calls from the hooks, and
   no credential of its own. It needs `jq` and `claude` on the `PATH`.
 
 State lives under `$XDG_STATE_HOME/satchel-plugin/session-log/` (default
 `~/.local/state/...`), one directory per session: `position` (transcript lines summarised),
-`summary.json`, `retry-after` and `failures` after a failed run, the last run's output (`last-run.json` has the cost; the prompt, a copy of
+`summary.json`, `retry-after` and `failures` after a failed run, the last run's output (`last-run.json`, its closing result with the cost; `satchel-status`, the Satchel server's status when it started; the prompt, a copy of
 the trimmed transcript, is deleted after each run), and `sweep-last` and a shared `job.log`. The sweep drops
 state not touched for 30 days and keeps `job.log` under about 1 MB. Not under `CLAUDE_PLUGIN_DATA`, because the sweep runs outside Claude Code.
 
@@ -118,6 +122,11 @@ A failed run is retried by the sweep, not hammered:
   (America/Toronto)"; reading it needs GNU `date`), else an hour from now. The sweep skips
   the session until then and stops at the first limit it hits, since every later run would
   hit it too. Limits do not count as failures.
+- **Satchel not reachable** (the run's start shows the Satchel MCP server as `needs-auth`,
+  `failed`, `pending` or absent): the run could not have logged anything, so it does not
+  count as a failure either. `retry-after` is an hour away, the sweep stops, and `job.log`
+  says "Satchel was not reachable". If the status is `needs-auth`, sign in again with `/mcp`
+  in Claude Code.
 - **Any other failure** (including a timeout): `retry-after` is an hour after the first,
   two after the second, and so on. After `SATCHEL_SESSION_LOG_MAX_FAILURES` (5) in a row the
   sweep leaves the session alone until its transcript grows.

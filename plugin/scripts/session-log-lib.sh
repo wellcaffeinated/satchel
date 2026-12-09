@@ -18,20 +18,25 @@ SATCHEL_SESSION_LOG_DEFAULT_MAX_FAILURES=5
 SATCHEL_SESSION_LOG_RETRY_BASE_SECONDS=$((60 * 60))
 # After a usage limit whose reset time could not be read.
 SATCHEL_SESSION_LOG_LIMIT_FALLBACK_SECONDS=$((60 * 60))
+# After a run that could not reach the Satchel server (signed out, or the server down).
+SATCHEL_SESSION_LOG_UNREACHABLE_RETRY_SECONDS=$((60 * 60))
 # Past a limit's stated reset, in case the clocks differ a little.
 SATCHEL_SESSION_LOG_LIMIT_MARGIN_SECONDS=60
 SECONDS_PER_DAY=$((60 * 60 * 24))
 # Of the characters kept when a text is cut, the share taken from its start.
 SATCHEL_TRIM_HEAD_SHARE_PERCENT=25
 TIMED_OUT_STATUS=124
-# What a job exits with when its run hit a usage limit; a sweep stops on it, since every run
-# after it would hit the same limit.
+# What a job exits with when its run hit a usage limit, or could not reach the Satchel server;
+# a sweep stops on either, since every run after it would fail the same way.
 USAGE_LIMIT_STATUS=3
+UNREACHABLE_STATUS=4
 # A sweep gate directory this old was left by a hook that was killed while holding it.
 SATCHEL_SESSION_LOG_GATE_STALE_MINUTES=1
 # A lock directory without a pid file is being taken right now; only after this long is it
 # treated as left behind by a job that died between mkdir and writing its pid.
 SATCHEL_SESSION_LOG_LOCK_UNCLAIMED_SECONDS=4
+# Claude Code records how a session was started (entrypoint) within its first few entries.
+SATCHEL_ENTRYPOINT_SCAN_LINES=50
 
 # A whole number from the environment, else the default.
 satchel_number() { # value default
@@ -114,6 +119,19 @@ satchel_session_of_transcript() { # path
   basename "$1" .jsonl
 }
 
+# Sessions started by `claude -p` or the Agent SDK (entrypoint sdk-cli, sdk-ts, sdk-py) are
+# other tools' one-shot calls: naming a chat, summarising a meeting, picking a branch name.
+# Logging them would bury the sessions a person worked in. Reads only the transcript's start,
+# so the sweep can ask it of every candidate.
+satchel_is_headless_transcript() { # path
+  headless_entrypoint=$(head -n "$SATCHEL_ENTRYPOINT_SCAN_LINES" "$1" 2>/dev/null |
+    jq -R -r 'fromjson? | .entrypoint? // empty' 2>/dev/null | head -n 1)
+  case "$headless_entrypoint" in
+    sdk-*) return 0 ;;
+  esac
+  return 1
+}
+
 # Subagents write their own transcripts under <session>/subagents/; those are not sessions.
 satchel_is_subagent_transcript() { # path
   case "$1" in
@@ -123,6 +141,7 @@ satchel_is_subagent_transcript() { # path
 }
 
 satchel_log_line() { # message
+  mkdir -p "$(satchel_session_log_root)" 2>/dev/null
   printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" >>"$(satchel_session_log_root)/job.log" 2>/dev/null
 }
 
@@ -188,6 +207,15 @@ satchel_with_time_limit() { # seconds command...
 satchel_hit_usage_limit() { # result_json_file
   jq -e '.is_error == true and (.api_error_status == 429 or .api_error == "usage_limit_reached")' \
     "$1" >/dev/null 2>&1
+}
+
+# The Satchel server's status in a `claude -p` stream's init event ("connected", "needs-auth",
+# "failed", "pending"), under its own name or the plugin's; "missing" when the run started
+# without it, and nothing when the run never got as far as its init event.
+satchel_server_status() { # stream_jsonl_file
+  jq -r 'select(.type == "system" and .subtype == "init")
+    | [.mcp_servers[]? | select(.name == "satchel" or .name == "plugin:satchel:satchel")
+      | .status][0] // "missing"' "$1" 2>/dev/null | head -n 1
 }
 
 # The limit's message names when it lifts: "resets 9pm (America/Toronto)". Prints that moment
